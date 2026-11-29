@@ -1,5 +1,6 @@
-"""Ingest: included manifest papers → strip line numbers, front matter and references → label sections
-→ chunks (never crossing a section) → embeddings → Chroma.
+"""Ingest: included manifest papers → sections → chunks (never crossing a section) → embeddings → Chroma.
+Sections come from Europe PMC JATS XML when the manifest says text_source "xml" and data/xml/<paper_id>.xml is
+usable (src/jats.py); otherwise from the PDF: strip line numbers, front matter and references, label sections.
 
 Always rebuilds from scratch into a staging collection, then swaps it in, so a failed run keeps the old index.
 """
@@ -13,7 +14,7 @@ import ollama
 import chromadb
 from pypdf import PdfReader
 
-from . import config, manifest
+from . import config, jats, manifest
 
 logging.getLogger("pypdf").setLevel(logging.ERROR)  # silences malformed-PDF noise like /MediaBox warnings
 
@@ -96,9 +97,15 @@ def _heading(start: int, squashed: str) -> Heading | None:
     if not title[:1].isupper():  # a wrapped sentence, not a heading
         return None
     name = title.rstrip(":.").lower()
-    label = next((label for pattern, label in HEADING_LABELS if pattern.fullmatch(name)),
-                 "discussion" if CONCLUSION.fullmatch(name) else None)
+    label = heading_label(name)
     return Heading(start, label, name, m.group(1) if m else None) if label else None
+
+
+def heading_label(name: str) -> str | None:
+    """Section label for a heading squashed to lowercase without spaces ("materialsandmethods"); None if no match.
+    Conclusions count as discussion. Shared with src/jats.py, which gets its headings from <sec><title>."""
+    return next((label for pattern, label in HEADING_LABELS if pattern.fullmatch(name)),
+                "discussion" if CONCLUSION.fullmatch(name) else None)
 
 
 def body_headings(text: str) -> list[Heading]:
@@ -280,19 +287,42 @@ class Chunker:
 
 
 class PaperLoader:
-    """Yields (paper_id, body text, metadata) for papers the manifest marks as included."""
+    """Yields (paper_id, [(label, text)], metadata) for papers the manifest marks as included. `sources` records
+    where each paper's text came from: "xml" or "pdf"."""
 
-    def __init__(self, papers_dir: Path = config.PAPERS_DIR, records: list[dict] | None = None):
-        self.papers_dir = papers_dir
+    def __init__(self, papers_dir: Path = config.PAPERS_DIR, records: list[dict] | None = None,
+                 xml_dir: Path = config.XML_DIR):
+        self.papers_dir, self.xml_dir = papers_dir, xml_dir
         self.records = manifest.load() if records is None else records
+        self.sources: dict[str, str] = {}
 
-    def load(self) -> Iterator[tuple[str, str, dict]]:
+    def load(self) -> Iterator[tuple[str, list[tuple[str, str]], dict]]:
         for r in sorted(manifest.included(self.records), key=lambda r: r["paper_id"]):
-            pdf = self.papers_dir / (r.get("pdf_file") or "")
-            if not pdf.is_file():
-                print(f"Warning: {r['paper_id']} is included but {pdf.name or 'its PDF'} is missing; skipped.")
-                continue
-            yield r["paper_id"], split_sections(strip_line_numbers(self._extract(pdf)))[1], self._meta(r)
+            sections = self._from_xml(r)
+            source = "xml"
+            if sections is None:
+                pdf = self.papers_dir / (r.get("pdf_file") or "")
+                if not pdf.is_file():
+                    print(f"Warning: {r['paper_id']} is included but {pdf.name or 'its PDF'} is missing; skipped.")
+                    continue
+                sections, source = label_sections(split_sections(strip_line_numbers(self._extract(pdf)))[1]), "pdf"
+            self.sources[r["paper_id"]] = source
+            yield r["paper_id"], sections, self._meta(r)
+
+    def _from_xml(self, record: dict) -> list[tuple[str, str]] | None:
+        """Sections from the saved JATS XML, or None (then the PDF is used) if the manifest says pdf, or the file
+        is missing or unusable."""
+        if record.get("text_source") != "xml":
+            return None
+        path = self.xml_dir / f"{record['paper_id']}.xml"
+        if not path.is_file():
+            print(f"Warning: {record['paper_id']}: {path.name} is missing; using the PDF.")
+            return None
+        try:
+            return jats.sections(path.read_bytes())
+        except jats.JATSError as e:
+            print(f"Warning: {record['paper_id']}: XML unusable ({e}); using the PDF.")
+            return None
 
     def warnings(self) -> list[str]:
         """Excluded manifest papers and PDFs the manifest doesn't know about. Neither is ingested."""
@@ -375,22 +405,22 @@ class VectorStore:
 
 
 def ingest_all(papers_dir: Path = config.PAPERS_DIR, records: list[dict] | None = None,
-               path: Path = config.CHROMA_DIR) -> int:
-    loader, chunker = PaperLoader(papers_dir, records), Chunker()
+               path: Path = config.CHROMA_DIR, xml_dir: Path = config.XML_DIR) -> int:
+    loader, chunker = PaperLoader(papers_dir, records, xml_dir), Chunker()
     if warnings := loader.warnings():
         print("Warning: these PDFs are NOT ingested:\n" + "\n".join(warnings))
     store = VectorStore(path, name=config.COLLECTION + "_staging", reset=True)
     total = 0
-    for paper_id, text, meta in loader.load():
+    for paper_id, labelled, meta in loader.load():
         chunks, sections = [], []
-        for label, section_text in label_sections(text):
+        for label, section_text in labelled:
             pieces = chunker.split(section_text)
             chunks += pieces
             sections += [label] * len(pieces)
         store.add(paper_id, chunks, meta, sections)
         total += len(chunks)
         counts = ", ".join(f"{label} {sections.count(label)}" for label in dict.fromkeys(sections))
-        print(f"[{paper_id}] {len(chunks)} chunks ({counts})")
+        print(f"[{paper_id}] {loader.sources[paper_id]}: {len(chunks)} chunks ({counts})")
     store.promote()
     return total
 

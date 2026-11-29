@@ -2,13 +2,13 @@
 
 [![tests](https://github.com/rbhaskar-kosuru/ScienceFit/actions/workflows/tests.yml/badge.svg)](https://github.com/rbhaskar-kosuru/ScienceFit/actions/workflows/tests.yml)
 
-ScienceFit is a RAG chatbot I built to answer resistance-training questions from a curated library of peer-reviewed papers. The model sees only retrieved passages, is told to cite every claim with a paper ID, and each ID is checked against what was retrieved. If no passage clears a relevance threshold, it refuses without calling the model. The library is 23 open-access papers (2,218 chunks). On a 7-question smoke test with `gpt-oss-120b`, an LLM grader (Claude) rated the answers 3 good, 4 ok and 0 bad, and I checked all 7 grades and agreed. That is a smoke test, not a benchmark. It runs on an 8 GB MacBook Pro (M3) with a local 3B model, and any OpenAI-compatible model works through 3 `.env` settings.
+ScienceFit is a RAG chatbot I built to answer resistance-training questions from a curated library of peer-reviewed papers. The model sees only retrieved passages, is told to cite every claim with a paper ID, and each ID is checked against what was retrieved. If no passage clears a relevance threshold, it refuses without calling the model. The library is 23 open-access papers (2,099 chunks; 19 read from publisher XML, 4 from PDF). On a 7-question smoke test with `gpt-oss-120b`, an LLM grader (Claude) rated the answers 3 good, 4 ok and 0 bad, and I checked all 7 grades and agreed. That is a smoke test, not a benchmark. It runs on an 8 GB MacBook Pro (M3) with a local 3B model, and any OpenAI-compatible model works through 3 `.env` settings.
 
 ```mermaid
 flowchart TB
     subgraph offline["Offline: build the library"]
         direction LR
-        A["Curate<br/>OpenAlex + PubMed"] --> B["Ingest<br/>sections, chunks"] --> C[("Chroma<br/>2,218 chunks")]
+        A["Curate<br/>OpenAlex + PubMed<br/>+ Europe PMC XML"] --> B["Ingest<br/>sections, chunks"] --> C[("Chroma<br/>2,099 chunks")]
     end
     subgraph online["Online: answer a question"]
         direction LR
@@ -65,8 +65,8 @@ All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/a
 
 ## How it works
 
-1. **Curate** (`src/curate.py`). Searches OpenAlex with 8 queries, drops off-topic papers, scores the rest (40% citations, 35% study design, 25% journal) and keeps those at 0.65 or above with a valid PDF. Study design comes from a title that declares it, then PubMed publication types, then keywords. The title goes first because PubMed tags a narrative review in this library as a meta-analysis.
-2. **Ingest** (`src/ingest.py`). Strips front matter and references, labels sections, and cuts 800-character chunks that never cross a section. Each chunk is embedded with its paper title and section, because "we found…" means little without them. The index is built in a staging collection and swapped in, so a failed run keeps the old one.
+1. **Curate** (`src/curate.py`, `src/fulltext.py`). Searches OpenAlex with 8 queries, drops off-topic papers, scores the rest (40% citations, 35% study design, 25% journal) and keeps those at 0.65 or above with a valid PDF. For each kept paper it also fetches the open-access JATS XML from Europe PMC when there is a PubMed Central copy. Study design comes from a title that declares it, then PubMed publication types, then keywords. The title goes first because PubMed tags a narrative review in this library as a meta-analysis.
+2. **Ingest** (`src/ingest.py`, `src/jats.py`). Reads the publisher's structured full text (JATS XML from Europe PMC) when the paper has it, so sections, tables and references come labelled; otherwise reads the PDF, strips front matter and references and labels sections from headings. Then it cuts 800-character chunks that never cross a section. Each chunk is embedded with its paper title and section, because "we found…" means little without them. The index is built in a staging collection and swapped in, so a failed run keeps the old one.
 3. **Retrieve** (`src/rag.py`, `src/rerank.py`). Vector search returns the 100 closest chunks, at most 4 per paper go on, and a cross-encoder reranks up to 20. Vector search matches topic; the cross-encoder reads question and passage together, so it ranks passages that answer the question higher. Introductions rank lower, because they mostly describe other studies.
 4. **Answer** (`src/prompts.py`, `src/llm.py`). The top 5 passages, at most 2 per paper, go to the model with a list of allowed citation IDs. Passages carry an ID and a section but no title, so there is no header to copy. With no passage above the threshold, the model isn't called.
 5. **Verify** (`src/rag.py`). Every cited ID is checked against the retrieved papers. IDs that weren't retrieved and author-style citations are flagged, and an answer that cites none of its sources gets a warning. This checks IDs, not whether the passage supports the claim.
@@ -94,7 +94,9 @@ app.py                   Streamlit UI
 src/config.py            settings and their defaults
 src/curate.py            OpenAlex search, relevance gate, study design, scoring, PDF download
 src/manifest.py          list of judged papers, shared by curate and ingest
-src/ingest.py            PDF text, section labels, chunks, embeddings, Chroma
+src/fulltext.py          PMCID lookup, Europe PMC full-text XML download
+src/jats.py              JATS XML → labelled sections
+src/ingest.py            XML or PDF text, section labels, chunks, embeddings, Chroma
 src/rerank.py            cross-encoder
 src/rag.py               retrieve, refuse, generate, validate citations
 src/prompts.py           prompts v1 to v5
@@ -107,6 +109,7 @@ evals/archive/           saved answers from earlier runs (old auto-check; see it
 evals/runs/              outputs with paper passages (gitignored)
 tests/conftest.py        blanks .env settings, blocks the network
 tests/test_pipeline.py   curation, ingest, retrieval, citations
+tests/test_jats.py       JATS parsing, full-text fetch, XML-or-PDF fallback
 tests/test_sections.py   section labels, second-hand flag
 tests/test_design.py     study design
 tests/test_gate.py       relevance gate, audit, population tag
@@ -118,7 +121,7 @@ docs/                    configuration and API reference
 .github/workflows/       CI: pytest on every push and pull request
 ```
 
-Run `pytest` (305 tests, no network; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (333 tests, no network; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 

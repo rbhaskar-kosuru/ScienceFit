@@ -9,6 +9,7 @@ load_dotenv(ROOT / ".env")
 
 DATA_DIR = ROOT / "data"
 PAPERS_DIR = DATA_DIR / "papers"
+XML_DIR = DATA_DIR / "xml"  # Europe PMC JATS full text, one file per included paper (src/fulltext.py)
 CHROMA_DIR = DATA_DIR / "chroma"
 MANIFEST_PATH = DATA_DIR / "curation_manifest.json"
 
@@ -36,7 +37,7 @@ DOC_PREFIX = "search_document: "
 QUERY_PREFIX = "search_query: "
 
 # Ingest
-COLLECTION = "sciencefit_v4"  # bump when the chunk schema or embedding scheme changes
+COLLECTION = "sciencefit_v5"  # bump when the chunk schema or embedding scheme changes
 CHUNK_SIZE = 800
 CHUNK_OVERLAP = 150
 EMBED_BATCH = 32

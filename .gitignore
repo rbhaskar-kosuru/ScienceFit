@@ -1,8 +1,10 @@
 # Data — keep folder structure, ignore contents
 data/papers/*
 data/chroma/*
+data/xml/*
 !data/papers/.gitkeep
 !data/chroma/.gitkeep
+!data/xml/.gitkeep
 data/curation_manifest.json
 data/curation_manifest.tmp
 
