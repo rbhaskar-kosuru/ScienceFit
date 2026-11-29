@@ -2,6 +2,8 @@
 
 Start it with `uvicorn src.api:app` (add `--reload` while developing). Restart it after a re-ingest: the index is swapped, and a running API keeps a handle to the old one and returns 500.
 
+The API starts without loading models. The reranker (torch) loads on the first `/ask`, so that request is slower (and downloads the model the first time); later requests reuse it.
+
 ## GET /health
 
 ```bash
@@ -12,7 +14,7 @@ curl http://localhost:8000/health
 {"status": "ok", "ollama": true, "chunks": 2218, "llm": "llama3.2:3b", "reranker": "cross-encoder/ms-marco-MiniLM-L-6-v2"}
 ```
 
-`status` is `ok` when Ollama answers and the index isn't empty, else `degraded`. Ollama is needed for embeddings even with a hosted LLM. The hosted LLM itself is not checked.
+`status` is `ok` when Ollama answers and the index isn't empty, else `degraded`. Ollama is needed for embeddings even with a hosted LLM. The hosted LLM itself is not checked, and `/health` never loads the reranker: it only counts the index and asks Ollama.
 
 ## POST /ask
 

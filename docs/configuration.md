@@ -8,7 +8,7 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 |--------------------|----------------------------------------|-------------------------------------------------|
 | `LLM_BASE_URL`     | `http://localhost:11434/v1`            | `.env`; any OpenAI-compatible API               |
 | `LLM_MODEL`        | `llama3.2:3b`                          | `.env`; no re-ingest needed                     |
-| `LLM_PROMPT_VERSION` | `v1`                                 | `.env`; `v1` to `v5` (see LLM and prompts)      |
+| `LLM_PROMPT_VERSION` | `v1`                                 | `.env`; `v1` to `v5`; `v2` for gpt-oss-120b (see LLM and prompts) |
 | `LLM_API_KEY`      | empty                                  | `.env`; not needed for Ollama                   |
 | `LLM_EXTRA_PARAMS` | empty                                  | `.env`; JSON of provider-only request fields    |
 | `LLM_TIMEOUT`      | 180                                    | Seconds per LLM request                         |
@@ -62,15 +62,17 @@ LLM_API_KEY=gsk_...
 LLM_PROMPT_VERSION=v2
 ```
 
-Leave them blank for local Ollama with prompt v1. `LLM_EXTRA_PARAMS` takes provider-only request fields as JSON, e.g. `{"reasoning_effort": "low"}`. With a hosted LLM, the question and the retrieved passages are sent to that provider. Embeddings always use Ollama. `<think>…</think>` text is stripped, any separate reasoning field is ignored and `【id】` citations become `[id]` before citations are validated.
+Leave them blank for local Ollama with prompt v1. Each model gets the prompt it graded best with (table below). `LLM_EXTRA_PARAMS` takes provider-only request fields as JSON, e.g. `{"reasoning_effort": "low"}`. With a hosted LLM, the question and the retrieved passages are sent to that provider. Embeddings always use Ollama. `<think>…</think>` text is stripped, any separate reasoning field is ignored and `【id】` citations become `[id]` before citations are validated.
 
-| Prompt | What it is |
-|---|---|
-| `v1` | Default |
-| `v2` | Numbered rules: allowed IDs only, no author names, numbers as written, introductions are background |
-| `v3` | v2 plus a one-sentence direct answer first, plain language, no unexplained numbers or technical statistics, 3 to 5 sentences |
-| `v4` | v3 revised for accuracy: cited and supported opening sentence, comparison with the usual alternative, rounding but no calculating, no lab units, practical limits, second-hand findings marked "as reviewed in" |
-| `v5` | v2 plus one rule: passages tagged `secondhand="true"` (only v5 shows the tag) are cited "as reviewed in [id]", never as the paper's own finding |
+| Prompt | Status | What it is |
+|---|---|---|
+| `v1` | Code default, for the local `llama3.2:3b`: its best (good/ok/bad 0/4/3, vs 0/2/5 with v2) | The original prompt |
+| `v2` | Hosted default, for `gpt-oss-120b` (3/4/0), set in `.env` | Numbered rules: allowed IDs only, no author names, numbers as written, introductions are background |
+| `v3` | Experiment, opt-in, not adopted: read better, but combined numbers and overstated a "Yes" | v2 plus a one-sentence direct answer first, plain language, no unexplained numbers or technical statistics, 3 to 5 sentences |
+| `v4` | Experiment, opt-in, not adopted: still combined numbers; 3/3/1 vs v2's 3/4/0 | v3 revised for accuracy: cited and supported opening sentence, comparison with the usual alternative, rounding but no calculating, no lab units, practical limits, second-hand findings marked "as reviewed in" |
+| `v5` | Experiment, opt-in, not adopted: marks second-hand evidence, but still presents a narrative review as a finding | v2 plus one rule: passages tagged `secondhand="true"` (only v5 shows the tag) are cited "as reviewed in [id]", never as the paper's own finding |
+
+The grades are from the 7-question smoke test (one graded run each; see the README).
 
 The LLM sees each chunk as `<excerpt id="grgic_2021" section="discussion">…</excerpt>`, with no title, journal or design inside, and is told to cite with `[id]` and never reproduce the markup. The user prompt lists the allowed IDs. The system prompts contain no example paper ID, because the 3B model copied it into answers.
 
@@ -152,7 +154,7 @@ python -m evals.run_smoke --model MODEL --base-url URL --prompt-version v1   # o
 
 The output starts with `LLM_MODEL` and `PROMPT_VERSION` and ends with how many questions were answered (a question that errors or comes back empty is flagged, and the command exits with an error). For each question it reports PASS/FAIL, whether it refused, the retrieved and cited paper IDs, the sections of the cited papers' chunks, any unverified citations, the answer and the excerpts the model saw. Answers cited only from introduction chunks get a WARNING line (background, not the papers' own findings). A question passes if it cites at least one expected paper, or refuses when it must. It does not check that claims are faithful to the excerpts. Generation uses `LLM_TEMPERATURE = 0` and `LLM_SEED`, so reruns should be close but aren't guaranteed identical.
 
-Outputs contain paper excerpts, so keep them in `evals/runs/` (gitignored). The tracked `evals/*.txt` files hold answers only.
+Outputs contain paper excerpts, so keep them in `evals/runs/` (gitignored). The tracked `evals/archive/*.txt` files hold answers only, from earlier runs; [evals/archive/README.md](../evals/archive/README.md) says what each one is.
 
 Auto-check results, 9 questions, identical retrieval (index before the section-label fix):
 
