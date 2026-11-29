@@ -14,7 +14,7 @@ from dataclasses import dataclass, asdict, field
 
 import requests
 
-from . import config, manifest
+from . import config, fulltext, manifest
 from .redact import redact
 
 OPENALEX = "https://api.openalex.org/works"
@@ -204,6 +204,9 @@ class Paper:
     gate_pass: bool | None = None  # relevance gate decision; None = not judged yet
     gate_include: list[str] = field(default_factory=list)  # include terms the gate matched
     gate_exclude: list[str] = field(default_factory=list)  # exclude terms the gate matched
+    pmcid: str | None = None  # PubMed Central ID: OpenAlex first, else the NCBI ID converter (src/fulltext.py)
+    text_source: str = "pdf"  # "xml" when Europe PMC full text is saved in data/xml/, else "pdf"
+    xml_note: str | None = None  # why an included paper has no XML ("no PMCID", ...); None when it has
     text: str = field(default="", repr=False)
 
     def key(self) -> str:
@@ -422,6 +425,7 @@ class PaperParser:
             citations_per_year=self._per_year(citations, year),
             design=keyword_design(title, blob),
             pmid=self._pmid(raw),
+            pmcid=fulltext.pmcid_of((raw.get("ids") or {}).get("pmcid")),
             is_oa=oa.get("is_oa", False),
             pdf_url=urls[0] if urls else None,
             retracted=raw.get("is_retracted", False),
@@ -676,10 +680,13 @@ def judge(ranked: list[Paper], target: int, cutoff: float | None, fetch, assign_
 def curate(queries: list[str], candidates: int = config.CURATE_CANDIDATES, target: int = config.CURATE_TARGET_PDFS,
            download: bool = True, search: bool = True, save: bool = True, client: OpenAlexClient | None = None,
            pubmed: PubMedClient | None = None, papers_dir: Path = config.PAPERS_DIR, manifest_path: Path = config.MANIFEST_PATH,
-           audit_dir: Path | None = None) -> list[Paper]:
+           audit_dir: Path | None = None, xml: fulltext.FullTextClient | None = None,
+           xml_dir: Path = config.XML_DIR) -> list[Paper]:
     """Judge new candidates (if `search`) and every manifest paper together. The manifest is written (if `save`)
     only at the very end, so any error before that leaves the previous one in place. Every gate decision, dry runs
-    included, goes to `audit_dir`/gate_audit_<date>.csv (default config.GATE_AUDIT_DIR)."""
+    included, goes to `audit_dir`/gate_audit_<date>.csv (default config.GATE_AUDIT_DIR). With an `xml` client,
+    included papers get Europe PMC full text (fulltext.attach_xml) before the save; without one, the manifest's
+    pmcid / text_source / xml_note are carried over."""
     client, parser = client or OpenAlexClient(), PaperParser()
     old = manifest.load(manifest_path)
     known = [parser.parse(r) for r in client.fetch_known(old)]
@@ -703,6 +710,11 @@ def curate(queries: list[str], candidates: int = config.CURATE_CANDIDATES, targe
     found = {p.key() for p in known}
     missing = [{**r, "included": False, "reason": "not found in OpenAlex"} for r in old if record_key(r) not in found]
     records = sorted([p.to_record() for p in listed] + missing, key=lambda r: (not r["included"], -r.get("score", 0)))
+    carry_text_source(records, old)
+    if xml is not None and save:
+        fulltext.attach_xml(records, xml, xml_dir)
+        n_xml = sum(r.get("text_source") == "xml" for r in records if r["included"])
+        print(f"Full text: {n_xml} of {n_in_of(records)} included papers from Europe PMC XML, the rest from PDF.")
     n_in = sum(r["included"] for r in records)
     print(f"Judged {len(papers)} papers, {attempts} download attempts. Included: {n_in}. Excluded: {len(records) - n_in}.")
     audit = write_gate_audit(ranked, (audit_dir or config.GATE_AUDIT_DIR) / f"gate_audit_{date.today()}.csv")
@@ -716,6 +728,40 @@ def curate(queries: list[str], candidates: int = config.CURATE_CANDIDATES, targe
     return listed
 
 
+def n_in_of(records: list[dict]) -> int:
+    return sum(bool(r.get("included")) for r in records)
+
+
+def carry_text_source(records: list[dict], old: list[dict]) -> None:
+    """Keep the manifest's full-text fields for papers OpenAlex re-fetched (a re-fetch only knows its own pmcid)."""
+    previous = {record_key(r): r for r in old}
+    for r in records:
+        before = previous.get(record_key(r), {})
+        r["pmcid"] = r.get("pmcid") or before.get("pmcid")
+        r["text_source"] = before.get("text_source", r.get("text_source", "pdf"))
+        r["xml_note"] = before.get("xml_note", r.get("xml_note"))
+
+
+def fetch_xml_only(manifest_path: Path = config.MANIFEST_PATH, client: OpenAlexClient | None = None,
+                   xml: fulltext.FullTextClient | None = None, xml_dir: Path = config.XML_DIR) -> list[dict]:
+    """Full text for the current library only: no search, no re-scoring, no PDF downloads, included flags unchanged.
+    Reads each included paper's PMCID from OpenAlex, falls back to the NCBI ID converter, saves the XML and the
+    manifest's pmcid / text_source / xml_note. Any error before the save leaves the previous manifest in place."""
+    records = manifest.load(manifest_path)
+    included = manifest.included(records)
+    parser = PaperParser()
+    pmcids = {p.key(): p.pmcid for p in (parser.parse(r) for r in (client or OpenAlexClient()).fetch_known(included))}
+    for r in included:
+        r["pmcid"] = r.get("pmcid") or pmcids.get(record_key(r))
+    fulltext.attach_xml(records, xml or fulltext.FullTextClient(), xml_dir)
+    manifest.save(records, manifest_path)
+    for r in included:
+        print(f"{r['text_source']:3s} {r['paper_id']:22s} {r.get('pmcid') or '-':12s} {r.get('xml_note') or ''}")
+    print(f"Full text: {sum(r['text_source'] == 'xml' for r in included)} of {len(included)} from XML. "
+          f"Manifest: {manifest_path}")
+    return records
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Curate resistance-training papers from OpenAlex.")
     ap.add_argument("query", nargs="?", help="single search query (default: config.CURATE_QUERIES)")
@@ -724,13 +770,22 @@ def main() -> None:
     ap.add_argument("--no-download", action="store_true", help="dry run: no downloads, manifest untouched")
     ap.add_argument("--rejudge", action="store_true",
                     help="no search or downloads: re-fetch manifest papers, re-score, update included flags")
+    ap.add_argument("--fetch-xml", action="store_true",
+                    help="only fetch Europe PMC full-text XML for the current library: no search, scoring or downloads")
     args = ap.parse_args()
 
+    if args.fetch_xml:
+        try:
+            fetch_xml_only()
+        except Exception as e:
+            print(f"Full-text fetch failed ({type(e).__name__}: {redact(e)}). Previous manifest kept.", file=sys.stderr)
+            sys.exit(1)
+        return
     queries = [args.query] if args.query else config.CURATE_QUERIES
     try:
         papers = curate(queries, candidates=args.candidates, target=args.target,
                         download=not (args.no_download or args.rejudge), search=not args.rejudge,
-                        save=not args.no_download)
+                        save=not args.no_download, xml=fulltext.FullTextClient())
     except Exception as e:
         print(f"Curation failed ({type(e).__name__}: {redact(e)}). Previous manifest kept.", file=sys.stderr)
         sys.exit(1)

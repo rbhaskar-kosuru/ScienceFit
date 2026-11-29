@@ -11,7 +11,7 @@ curl http://localhost:8000/health
 ```
 
 ```json
-{"status": "ok", "ollama": true, "chunks": 2218, "llm": "llama3.2:3b", "reranker": "cross-encoder/ms-marco-MiniLM-L-6-v2"}
+{"status": "ok", "ollama": true, "chunks": 2099, "llm": "llama3.2:3b", "reranker": "cross-encoder/ms-marco-MiniLM-L-6-v2"}
 ```
 
 `status` is `ok` when Ollama answers and the index isn't empty, else `degraded`. Ollama is needed for embeddings even with a hosted LLM. The hosted LLM itself is not checked, and `/health` never loads the reranker: it only counts the index and asks Ollama.

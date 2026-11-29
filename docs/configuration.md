@@ -22,7 +22,7 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 | `RERANK_MODEL`     | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Any Hugging Face cross-encoder                  |
 | `DOC_PREFIX`, `QUERY_PREFIX` | `search_document: `, `search_query: ` | Expected by the embedder; changing them needs a re-ingest |
 | `EMBED_BATCH`      | 32                                     | Chunks embedded per request                     |
-| `COLLECTION`       | `sciencefit_v4`                        | Bumped when the chunk schema or embeddings change; re-ingest after  |
+| `COLLECTION`       | `sciencefit_v5`                        | Bumped when the chunk schema or embeddings change; re-ingest after  |
 | `CHUNK_SIZE`       | 800                                    | Characters per chunk; changing it needs a re-ingest |
 | `CHUNK_OVERLAP`    | 150                                    | Preserves context across splits                 |
 | `CANDIDATE_POOL`   | 100                                    | Chunks pulled from Chroma before the per-paper cap |
@@ -49,6 +49,7 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 - **No re-ingest:** LLM, prompt version, reranker, retrieval settings (`CANDIDATE_*`, `TOP_K`, `MIN_RERANK_SCORE`, `QUALITY_WEIGHT`, `INTRO_PENALTY`, `MAX_CHUNKS_PER_PAPER`). Restart the API.
 - **Re-ingest:** `EMBED_MODEL`, the prefixes, `CHUNK_SIZE`, `CHUNK_OVERLAP`, section rules, or anything that changes the manifest (included papers, scores, designs). Run `python -m src.ingest`, then restart the API.
 - **Curation rules** (gate, weights, `CURATE_MIN_SCORE`): `python -m src.curate --rejudge`, then re-ingest.
+- **Full text** (new or changed XML in `data/xml/`, or a change to `src/jats.py`): `python -m src.curate --fetch-xml` if needed, then re-ingest.
 - **After pulling a version with a new `COLLECTION`:** the collection is empty until you re-ingest. The manifest and index are not in git.
 
 ## LLM and prompts
@@ -87,6 +88,7 @@ python -m src.curate                                    # CURATE_QUERIES, ~1,000
 python -m src.curate --no-download                      # dry run: judge everything, no downloads, manifest untouched
 python -m src.curate --rejudge                          # no search or downloads: re-score manifest papers, update flags
 python -m src.curate --rejudge --no-download            # dry run of the same
+python -m src.curate --fetch-xml                        # only fetch full-text XML for the current library
 python -m src.curate "training to failure" --target 10  # single custom query
 python -m src.curate --candidates 200                   # fewer candidates
 ```
@@ -105,6 +107,10 @@ Every run judges **all** papers together: the new candidates plus every paper al
 
 PDFs are saved as `data/papers/<paper_id>.pdf` with readable IDs like `schoenfeld_2017`, and are never deleted. `data/curation_manifest.json` lists every judged paper with `"included": true|false`, the gate decision (`gate_pass`, `gate_include`, `gate_exclude`), a keyword `population` tag (`youth`, `adult`, `older`, `mixed` or `unknown`; metadata only, not used in retrieval or sent to Chroma) and, when excluded, a `"reason"` (`failed relevance gate`, `score 0.612 below 0.65`, `no valid PDF (HTTP 403)`, `no PDF on disk (not downloaded)`, `not found in OpenAlex`, …). Papers keep their IDs across runs. The manifest is only replaced when a run finishes; if anything fails, the previous one is kept and the command exits with an error.
 
+**Where the text comes from.** After judging, each included paper gets structured full text when it exists: a PubMed Central ID (OpenAlex's `ids.pmcid`, else the NCBI ID converter by PMID, then DOI), then Europe PMC's open-access JATS XML (`/<PMCID>/fullTextXML`). The XML is kept only if it parses and has a real `<body>` (at least 1,000 characters; some records are abstract-only), and is saved as `data/xml/<paper_id>.xml` (gitignored). Saved XML is reused, never re-downloaded. The manifest gets `pmcid`, `text_source` (`xml` or `pdf`) and `xml_note`: why there's no XML (`no PMCID`, `no open-access full text in Europe PMC`, `no <body> (abstract-only record)`, `parse failure`). PDFs are still downloaded and required for inclusion; they are the fallback. Neither service needs a key; NCBI gets `tool` and your `OPENALEX_MAILTO` email, as PubMed does. Requests are spaced 0.4 s apart. If a request fails (other than a 404, which means "no full text"), the run stops and the previous manifest is kept.
+
+`--fetch-xml` does only that for the current library: it reads PMCIDs from OpenAlex, fetches and saves the XML and updates those three fields. No search, no re-scoring, no PDF downloads, and included flags are unchanged. A normal run and `--rejudge` do the same step at the end; a dry run (`--no-download`) skips it.
+
 OpenAlex limits usage per day; a free key (openalex.org/settings/api) gives you your own allowance. A default run makes about 8 searches plus one lookup per 50 manifest papers, and calls PubMed for papers whose types aren't cached.
 
 ## Ingest
@@ -115,7 +121,9 @@ python -m src.ingest
 
 Every run rebuilds Chroma from scratch using only papers the manifest marks as included. It builds into a staging collection and swaps it in at the end, so a failed run leaves the old index working. It prints a warning listing excluded papers and any PDFs in `data/papers/` that aren't in the manifest; neither is ingested. (`--reset` is still accepted but does nothing.)
 
-Before chunking, line numbers in author manuscripts are stripped (only when most lines start with a rising number, so numeric table rows survive), then front matter (repository cover pages, author lists, everything before an `Abstract` heading) and the reference list are dropped. Tables and figures that come after the references in author manuscripts are kept. If a paper has no `Abstract` heading, nothing is cut from the front.
+**XML first, PDF as fallback.** A paper whose manifest entry says `text_source: "xml"` is read from `data/xml/<paper_id>.xml` (`src/jats.py`); if the file is missing or doesn't parse, ingest prints a warning and uses the PDF. The publisher's markup sets the sections: `<abstract>` → `abstract`; each top-level `<sec>` → a label from its `<title>`, with the same heading mapping as the PDF path (conclusions → `discussion`), else its `sec-type`; a titled section that matches nothing, after the introduction and with no methods or results section still to come, is a narrative-review topic section → `discussion`; untitled paragraphs before the first section, in a paper with no Introduction heading but methods or results to come → `introduction`; other untitled or unmatched sections → `unknown`. `<table-wrap>` (label, caption, cells, footnotes) and figure captions → `table`. The rest of the front matter, `<ref-list>`, `<back>`, `<supplementary-material>` and back-matter sections inside the body (Declarations, Acknowledgements, Footnotes, Supplementary material, …) are dropped. In-text citations (`<xref>`) keep their text, so the `secondhand` check below works the same way. Chunking, headers, `secondhand` and embeddings are the same for both sources. Each paper's source and section counts are printed.
+
+**PDF path.** Before chunking, line numbers in author manuscripts are stripped (only when most lines start with a rising number, so numeric table rows survive), then front matter (repository cover pages, author lists, everything before an `Abstract` heading) and the reference list are dropped. Tables and figures that come after the references in author manuscripts are kept. If a paper has no `Abstract` heading, nothing is cut from the front.
 
 The body is split at headings on their own line (`Introduction`, `2. Methods`, `Results`, `Discussion`, `Conclusions`, …) and chunks never cross a section. Headings are compared without spaces or case, so small-caps ones (`REsulT s`, or one split over several lines) count. An abstract ends at a numbered heading, an `Introduction` heading or the keywords line; before that, `Methods`/`Results`/`Conclusions` lines are a structured abstract. With no `Introduction` heading, the text after the keywords is the introduction. If a section's heading is numbered, unnumbered lines with the same name (table columns) are ignored. Numbered topic sections of narrative reviews (`2 Training Frequency`) end the introduction and count as `discussion`. `table` covers tables, from the caption to the end of the page or until running text resumes, and everything kept after the references. Text before the first heading, or a paper with no headings, is `unknown`. Each paper's section counts are printed.
 
