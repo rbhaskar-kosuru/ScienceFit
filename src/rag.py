@@ -17,7 +17,7 @@ PAREN_CITATION = re.compile(r"\(([^()]+)\)")  # (currier_2026); only paper-ID-sh
 PAPER_ID = re.compile(r"[a-z][a-z0-9]*_\d{4}[a-z]?", re.I)  # citation_key() shape: cribb_2007, Borde_2015
 AUTHOR_CITATION = re.compile(r"[A-Z][\w'’-]+.*(?:\bet al\b|\b(?:19|20)\d{2}[a-z]?\b)")  # [Cribb et al.], [Smith 2019]
 NOT_CITATION = re.compile(r"[<>=%±]")  # statistics: [P < 0.05], [n = 12], [95% CI 1.1–2.3]
-SOURCE_FIELDS = ("title", "first_author", "year", "journal", "doi", "design", "curated")
+SOURCE_FIELDS = ("title", "first_author", "year", "journal", "doi", "design", "curated", "text_source")
 WORD = re.compile(r"[a-z0-9]+")
 LABELLED_DESIGNS = ("narrative_review", "position_stand")  # summarise other studies by design: labelled as such
 

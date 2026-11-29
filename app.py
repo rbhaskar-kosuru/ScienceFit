@@ -22,6 +22,7 @@ def ask(question: str) -> dict:
 
 EVIDENCE_LABELS = {"narrative_review": "narrative review", "position_stand": "position stand"}
 SECONDHAND_PASSAGE = "this passage retells other studies"
+ABSTRACT_ONLY = "abstract only"  # text_source "abstract": the library has no full text or PDF for this paper
 
 
 def source_line(s: dict) -> str:
@@ -34,6 +35,8 @@ def source_line(s: dict) -> str:
         label = SECONDHAND_PASSAGE
     if label:
         status += f" · _{label}_"
+    if s.get("text_source") == "abstract":
+        status += f" · _{ABSTRACT_ONLY}_"
     return f"- **[{s['paper_id']}]** {link}  \n  {meta} · relevance {s['relevance']:.2f} · {status}"
 
 

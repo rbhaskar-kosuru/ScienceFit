@@ -236,6 +236,9 @@ class FakeFullText:
         self.fetched.append(pmcid)
         return self.xml.get(pmcid)
 
+    def unpaywall_pdfs(self, doi):
+        return []
+
 
 GOOD = article(ABSTRACT, body=sec("Introduction") + sec("Methods") + sec("Results"))
 
@@ -278,21 +281,24 @@ def test_fetch_xml_only_takes_pmcids_from_openalex_and_touches_nothing_else(tmp_
     assert fake.asked == [] and (tmp_path / "xml" / "a_2020.xml").is_file()
 
 
-def test_curate_keeps_full_text_fields_without_a_client_and_attaches_with_one(tmp_path, monkeypatch):
+def test_curate_offline_reads_the_text_source_from_disk_and_online_fetches_xml_first(tmp_path, monkeypatch):
     monkeypatch.setattr(curate.config, "CURATE_MIN_SCORE", 0.0)
     papers_dir, path, xml_dir = tmp_path / "papers", tmp_path / "m.json", tmp_path / "xml"
     papers_dir.mkdir()
     (papers_dir / "a_2020.pdf").write_bytes(b"%PDF-1")
     manifest.save([{"paper_id": "a_2020", "doi": "a", "pdf_file": "a_2020.pdf", "included": True,
                     "pmcid": "PMC9", "text_source": "xml", "xml_note": None}], path)
-    work = raw_work("a", title="Resistance training volume and strength", publication_year=2020)
-    run = lambda **kw: curate.curate([], download=False, search=False, client=FakeClient(known=[work]),
-                                     pubmed=FakePubMed(), papers_dir=papers_dir, manifest_path=path, **kw)
-    run()
+    work = raw_work("a", title="Resistance training volume and strength", publication_year=2020,
+                    ids={"pmcid": "PMC9"})
+    run = lambda **kw: curate.curate([], search=False, client=FakeClient(known=[work]), pubmed=FakePubMed(),
+                                     papers_dir=papers_dir, manifest_path=path, xml_dir=xml_dir,
+                                     abstracts_dir=tmp_path / "abstracts", **kw)
+    run(download=False)
     [r] = manifest.load(path)
-    assert (r["pmcid"], r["text_source"]) == ("PMC9", "xml")  # carried over: OpenAlex's record has no pmcid here
+    assert (r["text_source"], r["included"]) == ("pdf", True)  # the XML isn't on disk: what ingest would read
 
-    fake = FakeFullText(xml={})
-    run(xml=fake, xml_dir=xml_dir)
+    fake = FakeFullText(xml={"PMC9": GOOD})
+    run(download=True, xml=fake)
     [r] = manifest.load(path)
-    assert fake.fetched == ["PMC9"] and (r["text_source"], r["xml_note"]) == ("pdf", "no open-access full text in Europe PMC")
+    assert fake.fetched == ["PMC9"] and (r["text_source"], r["xml_note"]) == ("xml", None)
+    assert (xml_dir / "a_2020.xml").is_file()

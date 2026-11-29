@@ -92,6 +92,27 @@ def test_pubmed_errors(outcome, capsys, caplog):
 
 
 @OUTCOMES
+def test_pubmed_abstract_unpaywall_and_europe_pmc_search_errors(outcome, capsys, caplog, monkeypatch):
+    from src import fulltext
+    monkeypatch.setattr(fulltext, "time", SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic))
+    session = FakeSession(fail_with(outcome))
+    session.post = fail_with(outcome)
+    full = fulltext.FullTextClient(email="contact@example.org", session=session, delay=0)
+    for call in (lambda: curate.PubMedClient(email="", session=session, delay=0).abstract("1"),
+                 lambda: full.unpaywall_pdfs("10.1/x"), lambda: full.europepmc_pmcid("10.1/x")):
+        if outcome == 404:
+            try:
+                call()  # 404 means "nothing there" for Unpaywall and Europe PMC
+            except RuntimeError as e:
+                assert_no_leak(e, capsys, caplog)
+            continue
+        with pytest.raises(RuntimeError) as e:
+            call()
+        assert_no_leak(e.value, capsys, caplog)
+        assert "example.org" not in str(e.value) and "http" not in str(e.value).lower().replace("http ", "")
+
+
+@OUTCOMES
 def test_llm_errors_and_retries(outcome, capsys, caplog, monkeypatch):
     monkeypatch.setattr(llm.requests, "post", fail_with(outcome))
     client = llm.LLMClient(base_url="https://llm.example/v1", model="m", sleep=lambda s: None)

@@ -2,13 +2,13 @@
 
 [![tests](https://github.com/rbhaskar-kosuru/ScienceFit/actions/workflows/tests.yml/badge.svg)](https://github.com/rbhaskar-kosuru/ScienceFit/actions/workflows/tests.yml)
 
-ScienceFit is a RAG chatbot I built to answer resistance-training questions from a curated library of peer-reviewed papers. The model sees only retrieved passages, is told to cite every claim with a paper ID, and each ID is checked against what was retrieved. If no passage clears a relevance threshold, it refuses without calling the model. The library is 23 open-access papers (2,099 chunks; 19 read from publisher XML, 4 from PDF). On a 7-question smoke test with `gpt-oss-120b`, an LLM grader (Claude) rated the answers 3 good, 4 ok and 0 bad, and I checked all 7 grades and agreed. That is a smoke test, not a benchmark. It runs on an 8 GB MacBook Pro (M3) with a local 3B model, and any OpenAI-compatible model works through 3 `.env` settings.
+ScienceFit is a RAG chatbot I built to answer resistance-training questions from a curated library of peer-reviewed papers. The model sees only retrieved passages, is told to cite every claim with a paper ID, and each ID is checked against what was retrieved. If no passage clears a relevance threshold, it refuses without calling the model. The library is 100 papers (6,160 chunks): 59 read from publisher XML, 12 from PDF and 29 from the abstract only (79 of the 100 are open access). Full text comes first: a paper with only its abstract gets in only if it is a landmark paper, scoring 0.85 or more. On a 7-question smoke test with `gpt-oss-120b`, an LLM grader (Claude) rated the answers 3 good, 4 ok and 0 bad, and I checked all 7 grades and agreed. Those grades are from the earlier 23-paper library. That is a smoke test, not a benchmark. It runs on an 8 GB MacBook Pro (M3) with a local 3B model, and any OpenAI-compatible model works through 3 `.env` settings.
 
 ```mermaid
 flowchart TB
     subgraph offline["Offline: build the library"]
         direction LR
-        A["Curate<br/>OpenAlex + PubMed<br/>+ Europe PMC XML"] --> B["Ingest<br/>sections, chunks"] --> C[("Chroma<br/>2,099 chunks")]
+        A["Curate<br/>OpenAlex + PubMed + LLM check<br/>XML, PDF or abstract"] --> B["Ingest<br/>sections, chunks"] --> C[("Chroma<br/>6,160 chunks")]
     end
     subgraph online["Online: answer a question"]
         direction LR
@@ -41,14 +41,14 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 ollama pull llama3.2:3b && ollama pull nomic-embed-text
 
-python -m src.curate      # find papers, download open-access PDFs
+python -m src.curate      # find papers, check scope, fetch the best text for each
 python -m src.ingest      # build the index
 
 uvicorn src.api:app       # terminal 1
 streamlit run app.py      # terminal 2 (same venv)
 ```
 
-One curate run downloads up to 20 PDFs, so your library will differ from mine. The first question downloads the reranker from Hugging Face (models load on the first `/ask`, not at API start). No `.env` is needed for a local run.
+One curate run fills the library to 100 papers (`CURATE_TARGET_TOTAL`). The LLM scope check uses the LLM in `.env`; with none set, it asks your local Ollama model, which hasn't been validated for it. Search results change over time, so your library will differ from mine. The first question downloads the reranker from Hugging Face (models load on the first `/ask`, not at API start). No `.env` is needed for a local run.
 
 To use a hosted model, put this in `.env` (see `.env.example`) and restart the API:
 
@@ -65,8 +65,8 @@ All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/a
 
 ## How it works
 
-1. **Curate** (`src/curate.py`, `src/fulltext.py`). Searches OpenAlex with 8 queries, drops off-topic papers, scores the rest (40% citations, 35% study design, 25% journal) and keeps those at 0.65 or above with a valid PDF. For each kept paper it also fetches the open-access JATS XML from Europe PMC when there is a PubMed Central copy. Study design comes from a title that declares it, then PubMed publication types, then keywords. The title goes first because PubMed tags a narrative review in this library as a meta-analysis.
-2. **Ingest** (`src/ingest.py`, `src/jats.py`). Reads the publisher's structured full text (JATS XML from Europe PMC) when the paper has it, so sections, tables and references come labelled; otherwise reads the PDF, strips front matter and references and labels sections from headings. Then it cuts 800-character chunks that never cross a section. Each chunk is embedded with its paper title and section, because "we found…" means little without them. The index is built in a staging collection and swapped in, so a failed run keeps the old one.
+1. **Curate** (`src/curate.py`, `src/fulltext.py`, `src/scope_check.py`). Searches OpenAlex with 29 queries (open access or not), drops off-topic papers with keyword rules, scores the rest (40% citations, 35% study design, 25% journal) and cuts those below 0.65. An LLM (`gpt-oss-120b`) then labels each remaining paper in or out of scope; labels are cached, and a paper already in the library is never dropped by it, only listed for review. Walking best score first, papers are added until the library has 100. Each gets the best text available: the publisher's JATS XML from Europe PMC, else an open-access PDF (OpenAlex's links, then Unpaywall's), else the abstract. Full text comes first: an abstract-only paper enters only at a score of 0.85 or more, and if it was screened on its title alone, the gate and the LLM check run again on its PubMed abstract. Study design comes from a title that declares it, then PubMed publication types, then keywords. The title goes first because PubMed tags a narrative review in this library as a meta-analysis.
+2. **Ingest** (`src/ingest.py`, `src/jats.py`). Reads the publisher's structured full text (JATS XML from Europe PMC) when the paper has it, so sections, tables and references come labelled; otherwise reads the PDF, strips front matter and references and labels sections from headings; otherwise uses the abstract, and the UI marks those sources "abstract only". Then it cuts 800-character chunks that never cross a section. Each chunk is embedded with its paper title and section, because "we found…" means little without them. The index is built in a staging collection and swapped in, so a failed run keeps the old one.
 3. **Retrieve** (`src/rag.py`, `src/rerank.py`). Vector search returns the 100 closest chunks, at most 4 per paper go on, and a cross-encoder reranks up to 20. Vector search matches topic; the cross-encoder reads question and passage together, so it ranks passages that answer the question higher. Introductions rank lower, because they mostly describe other studies.
 4. **Answer** (`src/prompts.py`, `src/llm.py`). The top 5 passages, at most 2 per paper, go to the model with a list of allowed citation IDs. Passages carry an ID and a section but no title, so there is no header to copy. With no passage above the threshold, the model isn't called.
 5. **Verify** (`src/rag.py`). Every cited ID is checked against the retrieved papers. IDs that weren't retrieved and author-style citations are flagged, and an answer that cites none of its sources gets a warning. This checks IDs, not whether the passage supports the claim.
@@ -92,11 +92,12 @@ Retrieval was identical across all four, one graded run each. With v1, `gpt-oss-
 ```
 app.py                   Streamlit UI
 src/config.py            settings and their defaults
-src/curate.py            OpenAlex search, relevance gate, study design, scoring, PDF download
+src/curate.py            OpenAlex search, relevance gate, study design, scoring, text sources (XML, PDF, abstract)
+src/scope_check.py       LLM scope check: prompt, parser, cache, daily token budget
 src/manifest.py          list of judged papers, shared by curate and ingest
-src/fulltext.py          PMCID lookup, Europe PMC full-text XML download
+src/fulltext.py          PMCID lookup (incl. Europe PMC by DOI), Europe PMC full-text XML, Unpaywall PDF links
 src/jats.py              JATS XML → labelled sections
-src/ingest.py            XML or PDF text, section labels, chunks, embeddings, Chroma
+src/ingest.py            XML, PDF or abstract text, section labels, chunks, embeddings, Chroma
 src/rerank.py            cross-encoder
 src/rag.py               retrieve, refuse, generate, validate citations
 src/prompts.py           prompts v1 to v5
@@ -110,6 +111,7 @@ evals/runs/              outputs with paper passages (gitignored)
 tests/conftest.py        blanks .env settings, blocks the network
 tests/test_pipeline.py   curation, ingest, retrieval, citations
 tests/test_jats.py       JATS parsing, full-text fetch, XML-or-PDF fallback
+tests/test_corpus.py     text-source order, total target, LLM check, TNF guard, "abstract only"
 tests/test_sections.py   section labels, second-hand flag
 tests/test_design.py     study design
 tests/test_gate.py       relevance gate, audit, population tag
@@ -121,12 +123,12 @@ docs/                    configuration and API reference
 .github/workflows/       CI: pytest on every push and pull request
 ```
 
-Run `pytest` (333 tests, no network; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (389 tests, no network; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 
 - A narrative review's summary of other studies can still be presented as its own finding; the UI labels narrative reviews, position stands and second-hand passages, but the answer text doesn't.
-- The library is small: 23 papers, open access only. Not medical advice.
+- The library is 100 papers. 29 landmark papers are abstract only (no open full text); the UI marks them "abstract only". Abstracts are dense summaries and still rank high in retrieval for some questions. Four of the 29 search topics (bands/bodyweight, bulking, recomposition, functional training) have no paper yet. Not medical advice.
 - The hosted model runs on a free tier with rate limits, and repeated runs differ even at temperature 0 with a seed.
 - Citation checks verify IDs, not claims. Claim verification is planned.
 - Models sometimes combine numbers from a passage into one it doesn't state.

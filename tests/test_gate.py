@@ -113,10 +113,10 @@ def test_every_gate_decision_is_recorded_with_matched_terms(tmp_path):
               for d, t, r in [("in", "resistance training in young men", False),
                               ("rat", "resistance training in rats", False),
                               ("gone", "strength training study", True)]]
-    curate.judge(ranked, target=0, cutoff=0.65, fetch=None, assign_id=lambda p: p.doi, papers_dir=tmp_path)
+    curate.judge(ranked, target=5, cutoff=0.65, find_text=lambda p: "not fetched", assign_id=lambda p: p.doi)
     got = {p.doi: (p.gate_pass, p.gate_include, p.gate_exclude, p.reason) for p in ranked}
     assert got == {
-        "in": (True, ["resistance training"], [], "no PDF on disk (not downloaded)"),
+        "in": (True, ["resistance training"], [], "no text (not fetched)"),
         "rat": (False, ["resistance training"], ["rats"], "failed relevance gate"),
         "gone": (True, ["strength training"], [], "retracted"),  # judged even though retraction decides first
     }
