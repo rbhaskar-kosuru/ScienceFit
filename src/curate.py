@@ -1,12 +1,16 @@
-"""Curation: new OpenAlex candidates + every paper already in the manifest → study design → relevance gate → score → cutoff
-→ download new PDFs in rank order → manifest listing every judged paper as included or excluded (with the reason)."""
+"""Curation: new OpenAlex candidates (open access or not) + every paper already in the manifest → study design →
+relevance gate → score → cutoff → LLM scope check → best available text (Europe PMC XML, else an open-access PDF,
+else the abstract), best-first until the library reaches its target size → manifest listing every judged paper as
+included or excluded (with the reason)."""
 import re
 import csv
 import sys
 import math
 import time
 import argparse
+import dataclasses
 import unicodedata
+import xml.etree.ElementTree as ET
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse
@@ -14,7 +18,7 @@ from dataclasses import dataclass, asdict, field
 
 import requests
 
-from . import config, fulltext, manifest
+from . import config, fulltext, jats, manifest
 from .redact import redact
 
 OPENALEX = "https://api.openalex.org/works"
@@ -103,13 +107,15 @@ INCLUDE_REGEX = [
     r"\bhypertroph\w*\W+(?:\w+\W+){0,3}?(?:muscle|muscular|fib(?:er|re)s?|quadriceps|lean)\b",  # near "muscle"
     r"\b(?:muscle|muscular|fib(?:er|re)|quadriceps)\w*\W+(?:\w+\W+){0,3}?hypertroph\w*",
 ]
-# Phrases blanked out before include phrases are matched: they share words with resistance training.
+# Phrases blanked out before include and exclude terms are matched: they share words with resistance training, or
+# (TNF) with an exclude marker.
 GUARD_TERMS = {
     "insulin resistance", "vascular resistance", "peripheral resistance", "airway resistance",
     "drug resistance", "antimicrobial resistance", "cardiac hypertrophy", "ventricular hypertrophy",
     "left ventricular hypertrophy", "myocardial hypertrophy", "cardiomyocyte hypertrophy", "prostatic hypertrophy",
     "strength of evidence", "strength of the evidence", "strength of recommendation", "strength of recommendations",
     "strength of association", "lifting the", "heavy lifting",
+    "tumor necrosis factor", "tumour necrosis factor", "tnf-α", "tnf-alpha",  # a cytokine, not a "tumor" study
 }
 # Population and study markers, not bare "clinical" or "therapy": "randomized clinical trial" must not exclude.
 EXCLUDE_TERMS = {
@@ -204,10 +210,20 @@ class Paper:
     gate_pass: bool | None = None  # relevance gate decision; None = not judged yet
     gate_include: list[str] = field(default_factory=list)  # include terms the gate matched
     gate_exclude: list[str] = field(default_factory=list)  # exclude terms the gate matched
-    pmcid: str | None = None  # PubMed Central ID: OpenAlex first, else the NCBI ID converter (src/fulltext.py)
-    text_source: str = "pdf"  # "xml" when Europe PMC full text is saved in data/xml/, else "pdf"
+    pmcid: str | None = None  # PubMed Central ID: OpenAlex, else the NCBI ID converter, else Europe PMC by DOI
+    text_source: str | None = None  # "xml" (data/xml/), "pdf" (data/papers/) or "abstract" (data/abstracts/)
     xml_note: str | None = None  # why an included paper has no XML ("no PMCID", ...); None when it has
-    text: str = field(default="", repr=False)
+    pdf_note: str | None = None  # why a paper read from its abstract has no PDF ("HTTP 403", ...)
+    found_by: list[str] = field(default_factory=list)  # the CURATE_QUERIES that returned it this run
+    llm_label: str | None = None  # LLM scope check: "in" / "out"; None = not checked
+    llm_population: str | None = None
+    llm_reason: str | None = None
+    keep_note: str | None = None  # set when config.CURATE_KEEP keeps it despite the gate
+    llm_override: str | None = None  # "in: <reason>" when config.CURATE_LLM_OVERRIDES sets the label
+    title_only: bool = False  # OpenAlex had no abstract: the gate and the LLM check read the title only
+    recheck: str | None = None  # abstract-only exception judged on its PubMed abstract: "gate pass, LLM in", ...
+    text: str = field(default="", repr=False)  # lowercased title + abstract: what the gate and the LLM read
+    abstract: str = field(default="", repr=False)  # OpenAlex abstract as written
 
     def key(self) -> str:
         return (self.doi or self.openalex_id or self.title).lower()
@@ -215,6 +231,7 @@ class Paper:
     def to_record(self) -> dict:
         record = asdict(self)
         record.pop("text")
+        record.pop("abstract")
         record.pop("pdf_urls")
         return record
 
@@ -232,7 +249,7 @@ class OpenAlexClient:
         for page in range(1, math.ceil(n / per_page) + 1):
             params = {
                 "search": query,
-                "filter": f"from_publication_date:{from_year}-01-01,type:article|review,is_oa:true",
+                "filter": f"from_publication_date:{from_year}-01-01,type:article|review",  # open access or not
                 "per-page": per_page,
                 "page": page,
             }
@@ -244,9 +261,10 @@ class OpenAlexClient:
         return results[:n]
 
     def search_many(self, queries: list[str], total: int) -> list[dict]:
-        """Split `total` evenly across queries. Overlap between queries is removed later by dedupe()."""
+        """Split `total` evenly across queries. Each result is tagged with its query ("_query"); overlap between
+        queries is removed later by dedupe(), which keeps every query that found a paper."""
         per_query = math.ceil(total / len(queries))
-        return [raw for q in queries for raw in self.search(q, n=per_query)]
+        return [{**raw, "_query": q} for q in queries for raw in self.search(q, n=per_query)]
 
     def fetch_known(self, records: list[dict], batch: int = 50) -> list[dict]:
         """Re-fetch manifest papers by DOI (OpenAlex ID if no DOI) so citations are current. No OA/type/year filter."""
@@ -311,8 +329,23 @@ class PubMedClient:
                     out[pmid] = {"pubtypes": entry.get("pubtype", []), "doi": doi}
         return out
 
-    def _post(self, endpoint: str, data: dict, retries: int = 4) -> dict:
-        data = {**data, "db": "pubmed", "retmode": "json", "tool": "ScienceFit"}
+    def abstract(self, pmid: str) -> str:
+        """The PubMed abstract (labelled parts joined), or "" if PubMed has none."""
+        xml = self._post("efetch.fcgi", {"id": pmid, "rettype": "abstract", "retmode": "xml"}, parse_json=False)
+        try:
+            root = ET.fromstring(xml)
+        except ET.ParseError:
+            raise RuntimeError("PubMed abstract is not valid XML") from None
+        parts = []
+        for el in root.iter("AbstractText"):
+            text = " ".join("".join(el.itertext()).split())
+            label = el.get("Label")
+            if text:
+                parts.append(f"{label.capitalize()}: {text}" if label else text)
+        return "\n".join(parts)
+
+    def _post(self, endpoint: str, data: dict, retries: int = 4, parse_json: bool = True):
+        data = {"retmode": "json", **data, "db": "pubmed", "tool": "ScienceFit"}
         if self.email:
             data["email"] = self.email
         for attempt in range(retries):
@@ -327,6 +360,8 @@ class PubMedClient:
                 continue
             if r.status_code != 200:
                 break
+            if not parse_json:
+                return r.content
             try:
                 return r.json()
             except ValueError:
@@ -411,7 +446,8 @@ class PaperParser:
         year = raw.get("publication_year")
         citations = raw.get("cited_by_count", 0)
         title = raw.get("title") or ""
-        blob = f"{title} {self._abstract(raw.get('abstract_inverted_index'))}"
+        abstract = self._abstract(raw.get("abstract_inverted_index"))
+        blob = f"{title} {abstract}"
         oa = raw.get("open_access") or {}
         urls = self._pdf_urls(raw)
         return Paper(
@@ -431,7 +467,10 @@ class PaperParser:
             retracted=raw.get("is_retracted", False),
             pdf_urls=urls,
             population=population(blob),
+            found_by=[raw["_query"]] if raw.get("_query") else [],
+            title_only=not abstract.strip(),
             text=blob.lower(),
+            abstract=abstract,
         )
 
     def _per_year(self, citations: int, year: int | None) -> float:
@@ -483,8 +522,9 @@ def matches(pattern: re.Pattern, text: str) -> list[str]:
 
 
 class RelevanceFilter:
-    """Pass = at least one include term and no exclude term. Guard phrases ("insulin resistance") are blanked out
-    before include terms are matched, so they can't make a paper pass. Deterministic and offline."""
+    """Pass = at least one include term and no exclude term. Guard phrases ("insulin resistance", "tumor necrosis
+    factor") are blanked out before terms are matched, so they can't make a paper pass or fail. Deterministic and
+    offline."""
 
     def __init__(self, include=INCLUDE_TERMS, exclude=EXCLUDE_TERMS, guards=GUARD_TERMS, include_regex=INCLUDE_REGEX):
         self.include = re.compile("|".join([term_pattern(include).pattern, *include_regex]))
@@ -493,7 +533,7 @@ class RelevanceFilter:
 
     def check(self, text: str) -> GateResult:
         unguarded = self.guards.sub(" ", text) if self.guards else text
-        include, exclude = matches(self.include, unguarded), matches(self.exclude, text)
+        include, exclude = matches(self.include, unguarded), matches(self.exclude, unguarded)
         return GateResult(bool(include) and not exclude, include, exclude)
 
     def judge(self, p: Paper) -> bool:
@@ -510,7 +550,8 @@ class RelevanceFilter:
 
 
 AUDIT_COLUMNS = ["openalex_id", "doi", "paper_id", "title", "year", "journal", "design", "score", "gate_pass",
-                 "gate_include", "gate_exclude", "population", "included", "reason", "text"]
+                 "gate_include", "gate_exclude", "population", "found_by", "llm_label", "llm_population", "llm_reason",
+                 "text_source", "included", "reason", "text"]
 
 
 def write_gate_audit(papers: list[Paper], path: Path) -> Path:
@@ -521,7 +562,8 @@ def write_gate_audit(papers: list[Paper], path: Path) -> Path:
         writer.writeheader()
         for p in papers:
             row = {c: getattr(p, c) for c in AUDIT_COLUMNS}
-            row["gate_include"], row["gate_exclude"] = "; ".join(p.gate_include), "; ".join(p.gate_exclude)
+            for c in ("gate_include", "gate_exclude", "found_by"):
+                row[c] = "; ".join(getattr(p, c))
             writer.writerow(row)
     return path
 
@@ -584,12 +626,14 @@ def record_key(record: dict) -> str:
 
 
 def dedupe(papers: list[Paper]) -> list[Paper]:
-    seen, unique = set(), []
+    """First copy of each paper wins; it keeps every query that found any copy."""
+    seen: dict[str, Paper] = {}
     for p in papers:
-        if p.key() not in seen:
-            seen.add(p.key())
-            unique.append(p)
-    return unique
+        if first := seen.get(p.key()):
+            first.found_by += [q for q in p.found_by if q not in first.found_by]
+        else:
+            seen[p.key()] = p
+    return list(seen.values())
 
 
 def valid_pdf(path: Path) -> bool:
@@ -637,87 +681,277 @@ class PDFDownloader:
         self.last_hit[host] = time.monotonic()
 
 
-def judge(ranked: list[Paper], target: int, cutoff: float | None, fetch, assign_id,
-          papers_dir: Path = config.PAPERS_DIR, max_attempts: int = config.CURATE_MAX_DOWNLOAD_ATTEMPTS) -> int:
-    """Walk papers best-first and set `included`/`reason` on each. Included = passes the gate and cutoff and has
-    a valid PDF; the library has no size cap. PDFs already on disk are reused, and up to `target` new ones are
-    downloaded. `fetch=None` downloads nothing. Returns the number of download attempts."""
-    gate, downloaded, attempts = RelevanceFilter(), 0, 0
+ABSTRACT_MIN_CHARS = 200  # shorter "abstracts" (a sentence, a placeholder) are not worth a library entry
+
+
+class TextFinder:
+    """The best available text for a paper, in this order: Europe PMC JATS XML → open-access PDF (OpenAlex's links,
+    then Unpaywall's) → abstract (OpenAlex, else PubMed). Saved files are reused: data/xml/, data/papers/,
+    data/abstracts/. Sets text_source, pmcid, pdf_file, xml_note and pdf_note on the paper.
+
+    Online (a FullTextClient, a PDFDownloader and a PubMedClient given) it also fetches; offline it only uses what is
+    already on disk. A service error on one paper only skips that source for that paper (its note says why), so
+    one bad record can't stop a long run; the next run tries again."""
+
+    def __init__(self, papers_dir: Path = config.PAPERS_DIR, xml_dir: Path = config.XML_DIR,
+                 abstracts_dir: Path = config.ABSTRACTS_DIR, full: fulltext.FullTextClient | None = None,
+                 downloader: "PDFDownloader | None" = None, pubmed: "PubMedClient | None" = None):
+        self.papers_dir, self.xml_dir, self.abstracts_dir = papers_dir, xml_dir, abstracts_dir
+        self.full, self.downloader, self.pubmed = full, downloader, pubmed
+
+    def __call__(self, p: Paper) -> str | None:
+        """None when the paper has text, else why it has none."""
+        if valid_pdf(self.papers_dir / f"{p.paper_id}.pdf"):
+            p.pdf_file = f"{p.paper_id}.pdf"
+        p.xml_note = self._xml(p)
+        if p.xml_note is None:
+            p.text_source, p.pdf_note = "xml", None
+            return None
+        p.pdf_note = self._pdf(p)
+        if p.pdf_note is None:
+            p.text_source = "pdf"
+            return None
+        abstract_note = self._abstract(p)
+        if abstract_note is None:
+            p.text_source = "abstract"
+            return None
+        p.text_source = None
+        if p.xml_note == p.pdf_note == abstract_note == "not fetched":
+            return "nothing on disk; not fetched"
+        return f"XML: {p.xml_note}; PDF: {p.pdf_note}; abstract: {abstract_note}"
+
+    def _xml(self, p: Paper) -> str | None:
+        path = self.xml_dir / f"{p.paper_id}.xml"
+        if path.is_file() and jats.check(path.read_bytes()) is None:
+            return None
+        if self.full is None:
+            return "not fetched"
+        try:
+            p.pmcid = fulltext.pmcid_of(p.pmcid) or self.full.find_pmcid(p.pmid, p.doi)
+            if not p.pmcid:
+                return "no PMCID"
+            xml = self.full.full_text(p.pmcid)
+        except RuntimeError as e:  # names the service and status only
+            return str(e)
+        problem = "no open-access full text in Europe PMC" if xml is None else jats.check(xml)
+        if problem:
+            return problem
+        self.xml_dir.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(xml)
+        return None
+
+    def _pdf(self, p: Paper) -> str | None:
+        if p.pdf_file:
+            return None
+        if self.downloader is None:
+            return "not fetched"
+        error = self.downloader.fetch(p) if p.pdf_urls else "no open-access PDF link in OpenAlex"
+        if error is None:
+            return None
+        try:
+            extra = [u for u in self.full.unpaywall_pdfs(p.doi) if u not in p.pdf_urls] if self.full else []
+        except RuntimeError as e:
+            return f"{error}; {e}"
+        if not extra:
+            return f"{error}; no other link in Unpaywall"
+        tried, p.pdf_urls = p.pdf_urls, extra
+        unpaywall_error = self.downloader.fetch(p)
+        p.pdf_urls = tried + extra
+        return None if unpaywall_error is None else f"{error}; Unpaywall link: {unpaywall_error}"
+
+    def _abstract(self, p: Paper) -> str | None:
+        path = self.abstracts_dir / f"{p.paper_id}.txt"
+        if path.is_file() and len(path.read_text().strip()) >= ABSTRACT_MIN_CHARS:
+            p.abstract = p.abstract or path.read_text().strip()  # a title-only paper's abstract came from PubMed
+            return None
+        if self.downloader is None:  # offline
+            return "not fetched"
+        text = p.abstract.strip()
+        if len(text) < ABSTRACT_MIN_CHARS and p.pmid and self.pubmed is not None:
+            try:
+                text = self.pubmed.abstract(p.pmid).strip() or text
+            except RuntimeError as e:
+                return str(e)
+        if len(text) < ABSTRACT_MIN_CHARS:
+            return "none in OpenAlex or PubMed"
+        self.abstracts_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + "\n")
+        p.abstract = text
+        return None
+
+
+def judge(ranked: list[Paper], target: int, cutoff: float | None, find_text, assign_id, check=None,
+          existing: set[str] = frozenset(), max_attempts: int | None = None, keep: dict | None = None,
+          abstract_min: float | None = None, overrides: dict | None = None) -> int:
+    """Walk papers best-first and set `included`/`reason` on each. A paper needs: not retracted, the relevance gate,
+    the score cutoff, the LLM check ("in"; skipped when `check` is None) and some text (`find_text(p)` → None, or
+    why there's none). `target` is the library size: `existing` papers (keys of papers already included) stay
+    while they pass the gate and cutoff, even if the LLM says "out" (the label is kept for review); new papers are
+    added until the library reaches `target`. At most `max_attempts` new papers are tried for text (default
+    CURATE_ATTEMPTS_PER_NEEDED x the papers still needed). Papers in `keep` (paper_id -> decision; default
+    config.CURATE_KEEP) skip the gate and count as existing.
+
+    Full text first: a new paper whose only text is its abstract enters only if its score is at least
+    `abstract_min` (default CURATE_ABSTRACT_MIN_SCORE). If such a paper was judged on its title only (OpenAlex had
+    no abstract), the gate and the LLM check run again on the abstract it was given (PubMed's) and must both still
+    say in. `overrides` (OpenAlex ID -> {"label", "reason"}; default CURATE_LLM_OVERRIDES) replace the LLM's label.
+    Returns the number of new papers tried."""
+    gate, keep = RelevanceFilter(), config.CURATE_KEEP if keep is None else keep
+    abstract_min = config.CURATE_ABSTRACT_MIN_SCORE if abstract_min is None else abstract_min
+    overrides = config.CURATE_LLM_OVERRIDES if overrides is None else overrides
+    existing = set(existing) | {p.key() for p in ranked if p.paper_id in keep}
     for p in ranked:
         p.included, p.reason = False, None
         gate.judge(p)  # every paper gets a logged decision, retracted ones too
-        if p.paper_id and valid_pdf(papers_dir / f"{p.paper_id}.pdf"):
-            p.pdf_file = f"{p.paper_id}.pdf"
+        p.keep_note = keep.get(p.paper_id) if p.paper_id else None
         if p.retracted:
             p.reason = "retracted"
-        elif not p.gate_pass:
+        elif not p.gate_pass and not p.keep_note:
             p.reason = "failed relevance gate"
         elif cutoff is not None and p.score < cutoff:
             p.reason = f"score {p.score:.3f} below {cutoff}"
-        elif p.pdf_file:
-            p.included = True
-        elif fetch is None:
-            p.reason = "no PDF on disk (not downloaded)"
-        elif downloaded >= target:
-            p.reason = f"download target of {target} reached"
-        elif attempts >= max_attempts:
-            p.reason = "download attempt cap reached"
-        else:
+    passing = [p for p in ranked if p.reason is None]
+    room = max(target - sum(p.key() in existing for p in passing), 0)
+    if max_attempts is None:
+        max_attempts = config.CURATE_ATTEMPTS_PER_NEEDED * room
+    added = attempts = 0
+    for p in passing:
+        old = p.key() in existing
+        if not old and added >= room:
+            p.reason = f"library target of {target} reached"
+            continue
+        if check is not None:
+            label = check(p)
+            if override := overrides.get(p.openalex_id):
+                label, p.llm_override = override["label"], f"{override['label']}: {override['reason']}"
+            if label is None and not old:
+                p.reason = "LLM check not run (daily limit; run again to resume)"
+                continue
+            if label == "unparseable" and not old:
+                p.reason = "LLM check: unparseable reply"
+                continue
+            if label == "out" and not old:
+                p.reason = f"LLM check: out ({p.llm_reason})"
+                continue
+        if not old:
+            if attempts >= max_attempts:
+                p.reason = "text attempt cap reached"
+                continue
             attempts += 1
-            p.paper_id = p.paper_id or assign_id(p)  # IDs only for papers we actually try
-            error = fetch(p)
-            if error:
-                p.reason = f"no valid PDF ({error})"
-                print(f"  skip {p.paper_id}: {error}")
-            else:
-                p.included = True
-                downloaded += 1
-    if fetch is not None and downloaded < target:
-        print(f"Warning: only {downloaded}/{target} new PDFs downloaded after {attempts} attempts.")
+        p.paper_id = p.paper_id or assign_id(p)  # IDs only for papers we actually try
+        error = find_text(p)
+        if error:
+            p.reason = f"no text ({error})"
+            print(f"  skip {p.paper_id}: {error}")
+            continue
+        if p.text_source == "abstract" and not old:
+            if p.score < abstract_min:
+                p.reason = f"abstract only, score {p.score:.3f} < {abstract_min}"
+                continue
+            if p.title_only and (why := recheck(p, gate, check, overrides)):
+                p.reason = why
+                continue
+        p.included = True
+        added += not old
+    if added < room:
+        print(f"Warning: only {added}/{room} new papers added after {attempts} tried; the library is short of {target}.")
     return attempts
 
 
-def curate(queries: list[str], candidates: int = config.CURATE_CANDIDATES, target: int = config.CURATE_TARGET_PDFS,
+def llm_in(p: Paper) -> bool:
+    return (p.llm_override or "").startswith("in") or (p.llm_label == "in" and not p.llm_override)
+
+
+def recheck(p: Paper, gate: RelevanceFilter, check, overrides: dict) -> str | None:
+    """Gate and LLM check again on the abstract a title-only paper was given. None if both still say in, else why
+    not. The LLM label is cached under "<OpenAlex ID>#abstract", so the title-only label stays as it was."""
+    text = f"{p.title} {p.abstract}".lower()
+    passed = gate.check(text).passed
+    if not passed:
+        p.recheck = "gate fail (on the PubMed abstract)"
+        return "abstract re-check: failed relevance gate"
+    label = "in"
+    if check is not None and p.openalex_id not in overrides:
+        probe = dataclasses.replace(p, openalex_id=f"{p.openalex_id}#abstract", text=text)
+        label = check(probe) or "not run"
+    p.recheck = f"gate pass, LLM {label} (on the PubMed abstract)"
+    if label != "in":
+        return f"abstract re-check: LLM {label}"
+    return None
+
+
+def funnel(raw: list[Paper], papers: list[Paper], cutoff: float | None, queries: list[str]) -> list[str]:
+    """Report lines: candidates → after dedupe → gate pass → score cutoff → LLM in → included; then per search."""
+    passed = [p for p in papers if p.gate_pass and not p.retracted]
+    above = [p for p in passed if cutoff is None or p.score >= cutoff]
+    lines = [f"Funnel: {len(raw)} candidates fetched → {len(papers)} after dedupe (incl. manifest papers) → "
+             f"{len(passed)} gate pass → {len(above)} score >= {cutoff} → "
+             f"{sum(llm_in(p) for p in above)} LLM in ({sum(p.llm_label == 'out' and not llm_in(p) for p in above)} "
+             f"out, {sum(p.llm_label is None for p in above)} not checked; {sum(bool(p.llm_override) for p in above)} "
+             f"overridden) → {sum((p.reason or '').startswith('abstract only') for p in papers)} abstract-only "
+             f"skipped, {sum((p.reason or '').startswith('abstract re-check') for p in papers)} failed the abstract "
+             f"re-check → {sum(p.included for p in papers)} included",
+             f"{'search':52s} {'cand':>5s} {'gate':>5s} {'incl':>5s}"]
+    for q in queries:
+        found = [p for p in papers if q in p.found_by]
+        lines.append(f"{q[:52]:52s} {sum(q == r for p in raw for r in p.found_by):5d} "
+                     f"{sum(bool(p.gate_pass) for p in found):5d} {sum(p.included for p in found):5d}")
+    return lines
+
+
+def curate(queries: list[str], candidates: int = config.CURATE_CANDIDATES, target: int = config.CURATE_TARGET_TOTAL,
            download: bool = True, search: bool = True, save: bool = True, client: OpenAlexClient | None = None,
            pubmed: PubMedClient | None = None, papers_dir: Path = config.PAPERS_DIR, manifest_path: Path = config.MANIFEST_PATH,
            audit_dir: Path | None = None, xml: fulltext.FullTextClient | None = None,
-           xml_dir: Path = config.XML_DIR) -> list[Paper]:
-    """Judge new candidates (if `search`) and every manifest paper together. The manifest is written (if `save`)
-    only at the very end, so any error before that leaves the previous one in place. Every gate decision, dry runs
-    included, goes to `audit_dir`/gate_audit_<date>.csv (default config.GATE_AUDIT_DIR). With an `xml` client,
-    included papers get Europe PMC full text (fulltext.attach_xml) before the save; without one, the manifest's
-    pmcid / text_source / xml_note are carried over."""
+           xml_dir: Path = config.XML_DIR, abstracts_dir: Path = config.ABSTRACTS_DIR, check=None) -> list[Paper]:
+    """Judge new candidates (if `search`) and every manifest paper together. With `download`, text is fetched
+    (Europe PMC XML through `xml`, PDFs, Unpaywall through `xml`, abstracts); without it, only files already on disk
+    count. `check` is the LLM scope check (scope_check.ScopeChecker); None skips it. The manifest is written (if
+    `save`) only at the very end, so any error before that leaves the previous one in place. Every gate decision,
+    dry runs included, goes to `audit_dir`/gate_audit_<date>.csv (default config.GATE_AUDIT_DIR)."""
     client, parser = client or OpenAlexClient(), PaperParser()
+    pubmed = pubmed or PubMedClient()
     old = manifest.load(manifest_path)
     known = [parser.parse(r) for r in client.fetch_known(old)]
     print(f"Manifest papers re-fetched: {len(known)}/{len(old)}.")
     fresh = []
     if search:
-        raw = client.search_many(queries, total=candidates)
-        fresh = [p for p in (parser.parse(r) for r in raw) if p.is_oa and p.pdf_urls]
-        print(f"New candidates: {len(raw)}, {len(fresh)} open access with a PDF link.")
+        fresh = [parser.parse(r) for r in client.search_many(queries, total=candidates)]
+        print(f"New candidates: {len(fresh)}, {sum(p.is_oa for p in fresh)} open access, "
+              f"{sum(not p.abstract for p in fresh)} without an abstract in OpenAlex.")
 
     ids = IdAssigner({record_key(r): r["paper_id"] for r in old}, taken={f.stem for f in papers_dir.glob("*.pdf")})
     papers = dedupe(known + fresh)
+    previous = {record_key(r): r for r in old}
     for p in papers:
         p.paper_id = ids.existing.get(p.key(), "")
-    set_designs(papers, pubmed or PubMedClient(), old)
+        if p.paper_id and valid_pdf(papers_dir / f"{p.paper_id}.pdf"):
+            p.pdf_file = f"{p.paper_id}.pdf"  # listed for excluded papers too, so ingest doesn't call it unknown
+        if not search:  # no search this run: keep which searches found it last time
+            p.found_by = list(previous.get(p.key(), {}).get("found_by") or [])
+    set_designs(papers, pubmed, old)
     ranked = Scorer().score_all(papers)
-    fetch = PDFDownloader(papers_dir).fetch if download else None
-    attempts = judge(ranked, target, config.CURATE_MIN_SCORE, fetch, ids.assign, papers_dir)
+    finder = TextFinder(papers_dir, xml_dir, abstracts_dir, full=xml if download else None,
+                        downloader=PDFDownloader(papers_dir) if download else None,
+                        pubmed=pubmed if download else None)
+    # Papers already in the library with full text stay; an earlier abstract-only entry is judged again as new.
+    existing = {record_key(r) for r in manifest.included(old) if r.get("text_source") != "abstract"}
+    attempts = judge(ranked, target, config.CURATE_MIN_SCORE, finder, ids.assign, check, existing)
 
-    listed = [p for p in ranked if p.paper_id]  # manifest papers + every paper we tried to download
+    listed = [p for p in ranked if p.paper_id]  # manifest papers + every paper we tried to get text for
     found = {p.key() for p in known}
     missing = [{**r, "included": False, "reason": "not found in OpenAlex"} for r in old if record_key(r) not in found]
     records = sorted([p.to_record() for p in listed] + missing, key=lambda r: (not r["included"], -r.get("score", 0)))
-    carry_text_source(records, old)
-    if xml is not None and save:
-        fulltext.attach_xml(records, xml, xml_dir)
-        n_xml = sum(r.get("text_source") == "xml" for r in records if r["included"])
-        print(f"Full text: {n_xml} of {n_in_of(records)} included papers from Europe PMC XML, the rest from PDF.")
-    n_in = sum(r["included"] for r in records)
-    print(f"Judged {len(papers)} papers, {attempts} download attempts. Included: {n_in}. Excluded: {len(records) - n_in}.")
-    audit = write_gate_audit(ranked, (audit_dir or config.GATE_AUDIT_DIR) / f"gate_audit_{date.today()}.csv")
+    n_in = n_in_of(records)
+    sources = {s: sum(r.get("text_source") == s for r in records if r["included"]) for s in ("xml", "pdf", "abstract")}
+    print(f"Judged {len(papers)} papers, {attempts} new papers tried for text. Included: {n_in} "
+          f"(xml {sources['xml']}, pdf {sources['pdf']}, abstract {sources['abstract']}). Excluded: {len(records) - n_in}.")
+    print("\n".join(funnel(fresh, ranked, config.CURATE_MIN_SCORE, queries)))
+    flagged = [p for p in ranked if p.included and p.key() in existing and p.llm_label == "out"]
+    for p in flagged:
+        print(f"  kept, LLM says out: {p.paper_id}: {p.llm_reason}")
+    name = f"gate_audit_{date.today()}{'' if search else '_rejudge'}.csv"  # a rejudge never overwrites a search's audit
+    audit = write_gate_audit(ranked, (audit_dir or config.GATE_AUDIT_DIR) / name)
     n_pass = sum(bool(p.gate_pass) for p in ranked)
     print(f"Relevance gate: {n_pass} passed, {len(ranked) - n_pass} rejected. Audit: {audit}")
     if not save:
@@ -730,16 +964,6 @@ def curate(queries: list[str], candidates: int = config.CURATE_CANDIDATES, targe
 
 def n_in_of(records: list[dict]) -> int:
     return sum(bool(r.get("included")) for r in records)
-
-
-def carry_text_source(records: list[dict], old: list[dict]) -> None:
-    """Keep the manifest's full-text fields for papers OpenAlex re-fetched (a re-fetch only knows its own pmcid)."""
-    previous = {record_key(r): r for r in old}
-    for r in records:
-        before = previous.get(record_key(r), {})
-        r["pmcid"] = r.get("pmcid") or before.get("pmcid")
-        r["text_source"] = before.get("text_source", r.get("text_source", "pdf"))
-        r["xml_note"] = before.get("xml_note", r.get("xml_note"))
 
 
 def fetch_xml_only(manifest_path: Path = config.MANIFEST_PATH, client: OpenAlexClient | None = None,
@@ -766,8 +990,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Curate resistance-training papers from OpenAlex.")
     ap.add_argument("query", nargs="?", help="single search query (default: config.CURATE_QUERIES)")
     ap.add_argument("--candidates", type=int, default=config.CURATE_CANDIDATES, help="papers to fetch from OpenAlex")
-    ap.add_argument("--target", type=int, default=config.CURATE_TARGET_PDFS, help="new PDFs to download this run")
-    ap.add_argument("--no-download", action="store_true", help="dry run: no downloads, manifest untouched")
+    ap.add_argument("--target", type=int, default=config.CURATE_TARGET_TOTAL, help="library size to reach")
+    ap.add_argument("--no-download", action="store_true",
+                    help="dry run: no text fetched, no LLM calls (cached labels only), manifest untouched")
     ap.add_argument("--rejudge", action="store_true",
                     help="no search or downloads: re-fetch manifest papers, re-score, update included flags")
     ap.add_argument("--fetch-xml", action="store_true",
@@ -781,17 +1006,23 @@ def main() -> None:
             print(f"Full-text fetch failed ({type(e).__name__}: {redact(e)}). Previous manifest kept.", file=sys.stderr)
             sys.exit(1)
         return
+    from .scope_check import ScopeChecker
     queries = [args.query] if args.query else config.CURATE_QUERIES
     try:
+        check = ScopeChecker(live=not args.no_download)
         papers = curate(queries, candidates=args.candidates, target=args.target,
                         download=not (args.no_download or args.rejudge), search=not args.rejudge,
-                        save=not args.no_download, xml=fulltext.FullTextClient())
+                        save=not args.no_download, xml=fulltext.FullTextClient(), check=check)
     except Exception as e:
         print(f"Curation failed ({type(e).__name__}: {redact(e)}). Previous manifest kept.", file=sys.stderr)
         sys.exit(1)
     for p in papers:
         status = "IN " if p.included else "out"
-        print(f"{status} [{p.score:.3f}] {p.paper_id:22s} {p.title[:55]:55s} {p.reason or ''}")
+        print(f"{status} [{p.score:.3f}] {p.paper_id:22s} {(p.text_source or '-'):8s} {p.title[:55]:55s} {p.reason or ''}")
+    s = check.stats
+    print(f"LLM check: {s['labelled']} labelled this run, {s['cache_hits']} from cache, {s['unparseable']} unparseable, "
+          f"{s['not_labelled']} not labelled; {s['tokens']} tokens this run, {check.tokens_today()} today"
+          + (f". Stopped: {check.stopped}" if check.stopped else ""))
 
 
 if __name__ == "__main__":

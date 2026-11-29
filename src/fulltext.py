@@ -1,8 +1,10 @@
-"""Structured full text for included papers: PMCID (OpenAlex, else the NCBI ID converter) → Europe PMC JATS XML
-→ data/xml/<paper_id>.xml. Ingest uses that XML when the manifest says text_source "xml", else the PDF.
+"""Structured full text for included papers: PMCID (OpenAlex, else the NCBI ID converter, else Europe PMC's own
+search by DOI) → Europe PMC JATS XML → data/xml/<paper_id>.xml. Ingest uses that XML when the manifest says
+text_source "xml". Also Unpaywall's open-access PDF links by DOI, the PDF fallback after OpenAlex's own links.
 
-Saved XML is reused, never re-downloaded. Neither service needs a key. The contact email goes to NCBI, as the
-PubMed calls already send it; errors name the service and status only, never a URL, query or header.
+Saved XML is reused, never re-downloaded. No service here needs a key. The contact email goes to NCBI, as the
+PubMed calls already send it, and to Unpaywall, which requires it; errors name the service and status only, never
+a URL, query or header.
 """
 import re
 import time
@@ -14,8 +16,15 @@ from . import config, jats
 
 IDCONV = "https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/"
 EUROPEPMC = "https://www.ebi.ac.uk/europepmc/webservices/rest/{pmcid}/fullTextXML"
+EUROPEPMC_SEARCH = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+UNPAYWALL = "https://api.unpaywall.org/v2/{doi}"
 HEADERS = {"User-Agent": "ScienceFit/0.2 (research RAG)"}
 PMCID = re.compile(r"PMC\d+", re.I)
+
+
+def bare_doi(doi: str | None) -> str:
+    """"10.1/x" from a DOI or a doi.org URL, lowercased; "" if there's none."""
+    return re.sub(r"^https?://(?:dx\.)?doi\.org/", "", (doi or "").strip(), flags=re.I).lower()
 
 
 def pmcid_of(value: str | None) -> str | None:
@@ -33,8 +42,36 @@ class FullTextClient:
         self.last_hit = -float("inf")
 
     def find_pmcid(self, pmid: str | None, doi: str | None) -> str | None:
-        """NCBI ID converter, by PMID first, then DOI."""
-        for value in (pmid, re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi or "", flags=re.I)):
+        """NCBI ID converter, by PMID first, then DOI; then Europe PMC's search by DOI."""
+        return self._idconv(pmid, doi) or self.europepmc_pmcid(doi)
+
+    def europepmc_pmcid(self, doi: str | None) -> str | None:
+        """Europe PMC's own index by DOI: it knows some PMCIDs the ID converter doesn't."""
+        if not (doi := bare_doi(doi)):
+            return None
+        r = self._get("Europe PMC search", EUROPEPMC_SEARCH,
+                      {"query": f'DOI:"{doi}"', "format": "json", "resultType": "lite", "pageSize": 5})
+        try:
+            results = (r.json().get("resultList") or {}).get("result", []) if r is not None else []
+        except ValueError:
+            raise RuntimeError("Europe PMC search response is not JSON") from None
+        return next((pmcid_of(x.get("pmcid")) for x in results
+                     if pmcid_of(x.get("pmcid")) and bare_doi(x.get("doi")) == doi), None)
+
+    def unpaywall_pdfs(self, doi: str | None) -> list[str]:
+        """Open-access PDF links Unpaywall knows for a DOI, best first. Needs a contact email; none without one."""
+        if not (doi := bare_doi(doi)) or not self.email:
+            return []
+        r = self._get("Unpaywall", UNPAYWALL.format(doi=doi), {"email": self.email})
+        try:
+            data = r.json() if r is not None else {}
+        except ValueError:
+            raise RuntimeError("Unpaywall response is not JSON") from None
+        locations = [data.get("best_oa_location") or {}, *(data.get("oa_locations") or [])]
+        return list(dict.fromkeys(u for loc in locations if (u := (loc or {}).get("url_for_pdf"))))
+
+    def _idconv(self, pmid: str | None, doi: str | None) -> str | None:
+        for value in (pmid, bare_doi(doi)):
             if not value:
                 continue
             params = {"ids": value, "format": "json", "tool": "ScienceFit", **({"email": self.email} if self.email else {})}

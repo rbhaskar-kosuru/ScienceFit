@@ -3,9 +3,10 @@
     python -m evals.gate_label evals/runs/gate_pool_2026-11-27.csv           # sample (once), then label; resumable
     python -m evals.gate_label evals/runs/gate_pool_2026-11-27.csv --relabel # re-ask items a scope change may flip
 
-One fresh-context call per candidate. Labels go to evals/gate_labels.json after every call (IDs, titles, labels:
-no abstracts), so a stop on Groq's daily limit loses nothing: run the same command again to resume. Tokens are
-counted per day; a run stops at DAILY_BUDGET (Groq free tier: 200K/day).
+The prompt and parser live in src/scope_check.py, shared with curate's LLM check. One fresh-context call per
+candidate. Labels go to evals/gate_labels.json after every call (IDs, titles, labels: no abstracts), so a stop on
+Groq's daily limit loses nothing: run the same command again to resume. Tokens are counted per day; a run stops
+at DAILY_BUDGET (Groq free tier: 200K/day).
 
 Scope v2 (2026-11-27) added bodyweight/band/kettlebell/suspension loads and nutrition with muscle outcomes. It only
 widens "in", so an earlier "in" stands; --relabel re-asks the earlier "out" items that weren't clinical or animal.
@@ -15,35 +16,19 @@ import json
 import random
 import re
 import sys
-import time
-from datetime import date
-from pathlib import Path
 
 from src import config
 from src.llm import LLMClient, LLMError
 from src.redact import redact
+from src.scope_check import (DAILY_BUDGET, EXTRA, MAX_CHARS, POPULATIONS, SCOPE_VERSION, SYSTEM,  # noqa: F401
+                             ask, ask_patiently, over_budget, parse)
 
 SEED = 42
 LABELS = config.ROOT / "evals" / "gate_labels.json"
 SAMPLE = config.ROOT / "evals" / "runs" / "gate_sample.json"  # sampled IDs + strata (no text, but kept with the pool)
 STRATA = {"clear_reject": 42, "near_reject": 70, "near_pass": 60, "clear_pass": 80}  # 252: what ~150K tokens buys
 HELD_OUT = 1 / 3
-DAILY_BUDGET = 190_000  # Groq free tier is 200K/day; leaves room for the day's other calls
-SCOPE_VERSION = 2
 NOT_FLIPPABLE = re.compile(r"animal|rats?\b|mice|mouse|rodent|in vitro|cell", re.I)  # reasons scope v2 can't change
-MAX_CHARS = 1000  # abstract cut: keeps the budget; design and population are stated early
-POPULATIONS = {"youth", "adult", "older", "mixed", "clinical"}
-EXTRA = {"reasoning_effort": "low", "max_completion_tokens": 700}
-
-SYSTEM = (
-    "Screen a paper for a resistance-training library. SCOPE: " + config.CURATE_SCOPE + "\n"
-    "Reviews/meta-analyses of in-scope studies are in. 'Clinical trial' or 'clinical relevance' alone is not a "
-    "clinical population; healthy people with obesity, sarcopenia or frailty are not patients. No abstract: use "
-    "the title. Bodyweight, band, kettlebell and suspension training count as resistance training. Nutrition or "
-    "supplement studies in healthy people are in if they measure muscle mass, lean mass, strength or muscle protein "
-    "synthesis, even without training; diet trials measuring only fat or body weight are out. "
-    'JSON only: {"label":"in|out","population":"youth|adult|older|mixed|clinical","reason":"<=15 words"}'
-)
 
 
 def strata(row: dict) -> str:
@@ -65,53 +50,10 @@ def draw_sample(rows: list[dict]) -> list[dict]:
     return picked
 
 
-def parse(answer: str) -> dict:
-    m = re.search(r"\{.*\}", answer, re.S)
-    data = json.loads(m.group(0)) if m else {}
-    label, population = str(data.get("label", "")).lower(), str(data.get("population", "")).lower()
-    if label not in {"in", "out"} or population not in POPULATIONS:
-        raise ValueError("unparseable label")
-    return {"label": label, "population": population, "reason": str(data.get("reason", ""))[:200]}
-
-
 def needs_relabel(item: dict) -> bool:
     """An earlier-scope "out" that the wider scope might turn "in": not clinical, not animal or cell work."""
     return (item.get("scope_version", 1) < SCOPE_VERSION and item["label"] == "out"
             and item["population"] != "clinical" and not NOT_FLIPPABLE.search(item["reason"]))
-
-
-def ask(client: LLMClient, row: dict, labels: dict) -> dict | None:
-    abstract = row["text"][len(row["title"]):].strip()[:MAX_CHARS] or "(no abstract)"
-    prompt = f"TITLE: {row['title']}\nABSTRACT: {abstract}"
-    for _ in range(2):  # one retry for an unparseable reply
-        try:
-            return parse(client.generate(SYSTEM, prompt))
-        except ValueError:
-            continue
-        finally:
-            spent = int(client.last_usage.get("total_tokens") or 0)
-            labels["tokens_used"] += spent
-            day = labels.setdefault("tokens_by_day", {})
-            day[str(date.today())] = day.get(str(date.today()), 0) + spent
-    return None
-
-
-def ask_patiently(client: LLMClient, row: dict, labels: dict, waits: int = 10, sleep=time.sleep) -> dict | None:
-    """A per-minute 429 can ask for a longer wait than LLMClient retries; wait it out. The daily limit: give up."""
-    for attempt in range(waits + 1):
-        try:
-            return ask(client, row, labels)
-        except LLMError as e:
-            if "HTTP 429" not in str(e) or "per day" in str(e) or attempt == waits:
-                raise
-            sleep(30)
-
-
-def over_budget(labels: dict) -> bool:
-    if labels.get("tokens_by_day", {}).get(str(date.today()), 0) >= DAILY_BUDGET:
-        print(f"Today's budget of {DAILY_BUDGET} tokens reached; run again tomorrow to resume.")
-        return True
-    return False
 
 
 def main(pool_path: str, relabel: bool = False) -> int:

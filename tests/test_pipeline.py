@@ -98,7 +98,8 @@ def test_loader_ingests_only_included_papers_and_warns_about_the_rest(tmp_path, 
                {"paper_id": "gone_2015", "pdf_file": "gone_2015.pdf", "included": True}]
     loader = PaperLoader(tmp_path, records)
     docs = {pid: meta for pid, _, meta in loader.load()}
-    assert docs == {"schoenfeld_2017": {"title": "Volume", "year": 2017, "score": 0.6, "curated": True}}
+    assert docs == {"schoenfeld_2017": {"title": "Volume", "year": 2017, "score": 0.6, "curated": True,
+                                        "text_source": "pdf"}}
     assert loader.warnings() == ["  excluded weak_2010: score 0.4 below 0.65", "  not in manifest: my_notes.pdf"]
 
 
@@ -171,13 +172,14 @@ def raw_work(doi, **extra):
             "best_oa_location": {"pdf_url": f"https://x.org/{doi}.pdf"}, **extra}
 
 
-def test_search_paginates_at_200_with_oa_filter_and_stops_when_results_run_out():
+def test_search_paginates_at_200_without_an_oa_filter_and_stops_when_results_run_out():
     pages = {1: [raw_work(f"d{i}") for i in range(200)], 2: [raw_work("last")]}
     session = FakeSession(lambda url, params: FakeResponse({"results": pages.get(params["page"], [])}))
     results = curate.OpenAlexClient(mailto="", api_key="", session=session).search("q", n=500)
     assert len(results) == 201 and len(session.calls) == 2
     params = session.calls[0][1]
-    assert params["per-page"] == 200 and "type:article|review,is_oa:true" in params["filter"]
+    assert params["per-page"] == 200 and params["filter"].endswith("type:article|review")
+    assert "is_oa" not in params["filter"]  # paywalled papers are candidates too
 
 
 def test_search_many_splits_total_across_queries_and_dedupe_removes_overlap():
@@ -228,38 +230,59 @@ def candidate(doi, score, text="resistance training", **extra):
                            "pdf_urls": [f"https://h.org/{doi}"], **extra})
 
 
-def test_judge_includes_every_qualifying_pdf_and_downloads_at_most_target_new_ones(tmp_path):
-    for name in ("kept_2017", "late_2016"):
-        (tmp_path / f"{name}.pdf").write_bytes(b"%PDF-1")
+def test_judge_fills_the_library_to_a_total_target_best_first():
     ranked = [
-        candidate("kept", 0.9, paper_id="kept_2017"),                 # already on disk: no download
-        candidate("blocked", 0.85),                                   # download fails
-        candidate("good", 0.8),                                       # downloaded: target of 1 met
+        candidate("kept", 0.9, paper_id="kept_2017"),                 # already in the library: counts toward 4
+        candidate("notext", 0.85),                                    # no text anywhere: a new paper tried, not added
+        candidate("good", 0.8),                                       # added (3 of 4)
         candidate("offtopic", 0.75, text="endurance training"),       # gate
         candidate("pulled", 0.72, retracted=True),
-        candidate("extra", 0.7),                                      # would need a 2nd download
-        candidate("late", 0.68, paper_id="late_2016"),                # on disk: included, no library cap
-        candidate("weak", 0.5, paper_id="weak_2012"),                 # below cutoff; old manifest paper
+        candidate("also", 0.71),                                      # added: library at 4
+        candidate("extra", 0.7),                                      # target reached
+        candidate("old", 0.69, paper_id="old_2016"),                  # already in: stays, even past the target
+        candidate("weak", 0.5, paper_id="weak_2012"),                 # below cutoff; old manifest paper drops out
     ]
     tried = []
-    def fetch(p):
+    def find_text(p):
         tried.append(p.doi)
-        return "HTTP 403" if p.doi == "blocked" else None
-    attempts = curate.judge(ranked, target=1, cutoff=0.65, fetch=fetch, assign_id=lambda p: p.doi + "_id",
-                            papers_dir=tmp_path)
-    assert attempts == 2 and tried == ["blocked", "good"]
+        return "XML: no PMCID; PDF: HTTP 403; abstract: none" if p.doi == "notext" else None
+    existing = {"kept", "old", "weak"}
+    attempts = curate.judge(ranked, target=4, cutoff=0.65, find_text=find_text, assign_id=lambda p: p.doi + "_id",
+                            existing=existing)
+    assert attempts == 3 and tried == ["kept", "notext", "good", "also", "old"]
     assert {p.doi: (p.included, p.reason) for p in ranked} == {
-        "kept": (True, None), "blocked": (False, "no valid PDF (HTTP 403)"), "good": (True, None),
-        "offtopic": (False, "failed relevance gate"), "pulled": (False, "retracted"),
-        "extra": (False, "download target of 1 reached"), "late": (True, None),
+        "kept": (True, None), "notext": (False, "no text (XML: no PMCID; PDF: HTTP 403; abstract: none)"),
+        "good": (True, None), "offtopic": (False, "failed relevance gate"), "pulled": (False, "retracted"),
+        "also": (True, None), "extra": (False, "library target of 4 reached"), "old": (True, None),
         "weak": (False, "score 0.500 below 0.65")}
-    assert [p.paper_id for p in ranked if p.paper_id] == ["kept_2017", "blocked_id", "good_id", "late_2016", "weak_2012"]
+    assert [p.paper_id for p in ranked if p.paper_id] == ["kept_2017", "notext_id", "good_id", "also_id", "old_2016",
+                                                         "weak_2012"]
 
 
-def test_judge_without_fetch_downloads_nothing(tmp_path):
-    ranked = [candidate("new", 0.9)]
-    assert curate.judge(ranked, 5, 0.65, fetch=None, assign_id=lambda p: "x", papers_dir=tmp_path) == 0
-    assert ranked[0].reason == "no PDF on disk (not downloaded)" and ranked[0].paper_id == ""
+def test_judge_caps_new_papers_tried_at_a_multiple_of_the_papers_still_needed(monkeypatch):
+    monkeypatch.setattr(curate.config, "CURATE_ATTEMPTS_PER_NEEDED", 3)
+    ranked = [candidate(f"d{i}", 0.9 - i / 100) for i in range(10)]
+    attempts = curate.judge(ranked, target=2, cutoff=0.65, find_text=lambda p: "nothing", assign_id=lambda p: p.doi)
+    assert attempts == 6  # 3 x 2 needed: a run where most papers have no text still stops
+    assert [p.reason for p in ranked[6:]] == ["text attempt cap reached"] * 4
+
+
+def test_judge_needs_llm_in_for_new_papers_but_never_drops_existing_ones():
+    labels = {"old_out": "out", "new_out": "out", "new_in": "in", "new_bad": "unparseable", "new_wait": None,
+              "old_wait": None}
+    ranked = [candidate(doi, 0.9 - i / 100) for i, doi in enumerate(labels)]
+    def check(p):
+        p.llm_label, p.llm_reason = labels[p.doi], "endurance only" if labels[p.doi] == "out" else "ok"
+        return labels[p.doi]
+    curate.judge(ranked, target=10, cutoff=0.65, find_text=lambda p: None, assign_id=lambda p: p.doi,
+                 check=check, existing={"old_out", "old_wait"})
+    assert {p.doi: (p.included, p.reason) for p in ranked} == {
+        "old_out": (True, None),  # kept, with its "out" label for review
+        "new_out": (False, "LLM check: out (endurance only)"), "new_in": (True, None),
+        "new_bad": (False, "LLM check: unparseable reply"),
+        "new_wait": (False, "LLM check not run (daily limit; run again to resume)"),
+        "old_wait": (True, None)}
+    assert ranked[0].llm_label == "out"
 
 
 def test_id_assigner_avoids_names_of_pdfs_already_on_disk():
@@ -345,7 +368,7 @@ def test_rejudge_refetches_manifest_papers_without_searching_or_downloading(tmp_
     curate.curate(["q"], download=False, search=False, client=client, pubmed=NO_PUBMED, papers_dir=papers_dir, manifest_path=path)
     records = {r["paper_id"]: (r["included"], r["reason"]) for r in manifest.load(path)}
     assert records == {"strong_2019": (True, None), "faded_2018": (False, "failed relevance gate"),
-                       "nopdf_2017": (False, "no PDF on disk (not downloaded)")}
+                       "nopdf_2017": (False, "no text (nothing on disk; not fetched)")}
     assert downloads == [] and sorted(client.asked) == ["faded", "nopdf", "strong"]
 
 

@@ -11,7 +11,7 @@ curl http://localhost:8000/health
 ```
 
 ```json
-{"status": "ok", "ollama": true, "chunks": 2099, "llm": "llama3.2:3b", "reranker": "cross-encoder/ms-marco-MiniLM-L-6-v2"}
+{"status": "ok", "ollama": true, "chunks": 6160, "llm": "llama3.2:3b", "reranker": "cross-encoder/ms-marco-MiniLM-L-6-v2"}
 ```
 
 `status` is `ok` when Ollama answers and the index isn't empty, else `degraded`. Ollama is needed for embeddings even with a hosted LLM. The hosted LLM itself is not checked, and `/health` never loads the reranker: it only counts the index and asks Ollama.
@@ -37,11 +37,11 @@ Invalid requests get 422. If the LLM fails after its retries, the response is 50
   "refused": false,
   "sources": [
     {"paper_id": "schoenfeld_2017", "title": "…", "first_author": "…", "year": 2017, "journal": "…",
-     "doi": "https://doi.org/…", "design": "meta_analysis", "curated": true,
+     "doi": "https://doi.org/…", "design": "meta_analysis", "curated": true, "text_source": "xml",
      "cited": true, "relevance": 0.94, "evidence": "primary", "secondhand_passage": true,
      "chunks": [{"index": 12, "section": "results", "secondhand": false},
                 {"index": 4, "section": "introduction", "secondhand": true}]},
-    {"paper_id": "jones_2021", "title": "…", "design": "narrative_review", "curated": true,
+    {"paper_id": "jones_2021", "title": "…", "design": "narrative_review", "curated": true, "text_source": "abstract",
      "cited": false, "relevance": 0.71, "evidence": "narrative_review", "secondhand_passage": false,
      "chunks": [{"index": 30, "section": "discussion", "secondhand": true}]}
   ],
@@ -57,6 +57,7 @@ Invalid requests get 422. If the LLM fails after its retries, the response is 50
 | `answer` | The answer, or the no-evidence message. `【id】` citations are returned as `[id]` |
 | `refused` | True if the question was short and off-topic, or no passage cleared the relevance threshold. Either way no LLM call was made |
 | `sources` | One entry per paper sent to the LLM, cited papers first. Empty when refused. `title`, `first_author`, `year`, `journal`, `doi` and `design` are left out when unknown |
+| `sources[].text_source` | Where the library's text of this paper comes from: `xml` (publisher full text), `pdf` or `abstract` (no full text or PDF available: the passages are from the abstract). Left out for an index built before the field existed |
 | `sources[].cited` | Whether the answer cites this paper |
 | `sources[].relevance` | 0 to 1: sigmoid of the reranker logit of the paper's best passage |
 | `sources[].evidence` | From the paper's design only, so the same paper gets the same value in every answer: `narrative_review`, `position_stand`, or `primary` (everything else, including meta-analyses, systematic reviews and an unknown design) |
@@ -68,4 +69,4 @@ Invalid requests get 422. If the LLM fails after its retries, the response is 50
 
 Citations are `[paper_id]` or `(paper_id)`, matched case-insensitively (`(Borde_2015)` counts as `borde_2015`) and reported in lowercase; an escaped `[borde\_2015]` counts too. Brackets that aren't citations (`[P < 0.05]`, `[n = 12]`, `[95% CI …]`) and author-style text in parentheses are ignored.
 
-The UI labels each source "✓ cited" or "retrieved, not cited", adds "narrative review" or "position stand" from `evidence`, or "this passage retells other studies" for a primary source with `secondhand_passage` (nothing otherwise, or when the fields are missing), and warns when `no_citations` is true or `unverified_citations` isn't empty.
+The UI labels each source "✓ cited" or "retrieved, not cited", adds "narrative review" or "position stand" from `evidence`, or "this passage retells other studies" for a primary source with `secondhand_passage` (nothing otherwise, or when the fields are missing), then "abstract only" when `text_source` is `abstract`, and warns when `no_citations` is true or `unverified_citations` isn't empty.

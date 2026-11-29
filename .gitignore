@@ -2,11 +2,15 @@
 data/papers/*
 data/chroma/*
 data/xml/*
+data/abstracts/*
 !data/papers/.gitkeep
 !data/chroma/.gitkeep
 !data/xml/.gitkeep
+!data/abstracts/.gitkeep
 data/curation_manifest.json
 data/curation_manifest.tmp
+data/llm_check.json
+data/llm_check.tmp
 
 # Python
 __pycache__/

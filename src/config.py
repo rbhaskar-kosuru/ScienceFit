@@ -10,6 +10,8 @@ load_dotenv(ROOT / ".env")
 DATA_DIR = ROOT / "data"
 PAPERS_DIR = DATA_DIR / "papers"
 XML_DIR = DATA_DIR / "xml"  # Europe PMC JATS full text, one file per included paper (src/fulltext.py)
+ABSTRACTS_DIR = DATA_DIR / "abstracts"  # <paper_id>.txt for papers with no full text or PDF (text_source "abstract")
+LLM_CHECK_CACHE = DATA_DIR / "llm_check.json"  # LLM scope labels by OpenAlex ID + tokens per day (src/scope_check.py)
 CHROMA_DIR = DATA_DIR / "chroma"
 MANIFEST_PATH = DATA_DIR / "curation_manifest.json"
 
@@ -37,7 +39,7 @@ DOC_PREFIX = "search_document: "
 QUERY_PREFIX = "search_query: "
 
 # Ingest
-COLLECTION = "sciencefit_v5"  # bump when the chunk schema or embedding scheme changes
+COLLECTION = "sciencefit_v6"  # bump when the chunk schema or embedding scheme changes
 CHUNK_SIZE = 800
 CHUNK_OVERLAP = 150
 EMBED_BATCH = 32
@@ -90,10 +92,43 @@ CURATE_QUERIES = [  # several angles so volume, frequency, load, etc. are all co
     "rest interval resistance training",
     "protein supplementation resistance training",
     "creatine resistance training",
+    "exercise selection variation resistance training",
+    "range of motion resistance training",
+    "repetition tempo duration resistance training",
+    "periodization resistance training",
+    "blood flow restriction training",
+    "eccentric training muscle",
+    "isometric training strength",
+    "repetitions in reserve RPE resistance training",
+    "velocity-based resistance training",
+    "older adults resistance training",
+    "youth adolescents resistance training",
+    "elastic band bodyweight training strength",
+    "machines free weights resistance training",
+    "protein dose timing muscle",
+    "energy deficit lean mass resistance training",
+    "energy surplus bulking resistance training",
+    "body recomposition resistance training",
+    "power jump performance resistance training",
+    "athletes strength training",
+    "functional training strength",
+    "sex differences women resistance training",
 ]
-CURATE_CANDIDATES = 1000           # total pulled from OpenAlex, split evenly across queries
-CURATE_TARGET_PDFS = 20            # new PDFs downloaded per run, best first; not a cap on the library
-CURATE_MIN_SCORE = 0.65            # 0-1 quality cutoff before download; None = no cut
+CURATE_CANDIDATES = 2500           # total pulled from OpenAlex (open access or not), split evenly across queries
+CURATE_TARGET_TOTAL = 100          # library size: walk best-first, add papers until the library has this many
+CURATE_MIN_SCORE = 0.65            # 0-1 quality cutoff before the LLM check and text fetch; None = no cut
 CURATE_FROM_YEAR = 2005
-CURATE_MAX_DOWNLOAD_ATTEMPTS = 100 # safety cap on papers tried
+CURATE_ATTEMPTS_PER_NEEDED = 3     # safety cap: new papers tried for text <= this x papers still needed
+# Papers Bhaskar decided to keep although the keyword gate rejects them: they skip the gate (not retraction or the
+# cutoff) and count as already in the library, so the LLM check can't drop them either. paper_id -> the decision.
+CURATE_KEEP = {
+    "herold_2019": "kept 2026-11-27 (PR #10): cognition outcomes are in scope; the gate hits 'with dementia'",
+}
+CURATE_ABSTRACT_MIN_SCORE = 0.85  # full text first: a new paper with only its abstract enters only at this score or above
+# LLM scope labels set by hand (OpenAlex ID -> label + reason): these papers pass the gate; the LLM's own label is
+# kept in the manifest next to the override. Not CURATE_KEEP, which skips the gate.
+CURATE_LLM_OVERRIDES = {
+    "https://openalex.org/W4317425954": {"label": "in", "reason": "plyometrics is in CURATE_SCOPE (decided 2026-11-29)"},
+    "https://openalex.org/W4385254327": {"label": "in", "reason": "cardiometabolic outcomes of lifting are in scope (decided 2026-11-29)"},
+}
 CITATION_CAP = 50                  # citations/year that earns the full citation score (log-scaled)
