@@ -16,7 +16,8 @@ MANIFEST_PATH = DATA_DIR / "curation_manifest.json"
 # LLM: any OpenAI-compatible API, set in .env. Blank or missing values use these defaults (local Ollama).
 LLM_BASE_URL = os.getenv("LLM_BASE_URL") or "http://localhost:11434/v1"
 LLM_MODEL = os.getenv("LLM_MODEL") or "llama3.2:3b"  # local: llama3.1 (8B) froze an 8GB M3
-LLM_PROMPT_VERSION = os.getenv("LLM_PROMPT_VERSION") or "v1"  # src/prompts.py; pick what suits the model
+LLM_PROMPT_VERSION = os.getenv("LLM_PROMPT_VERSION") or "v1"  # src/prompts.py. v1 = best for the default
+# llama3.2:3b (good/ok/bad 0/4/3 vs 0/2/5 with v2). v2 = best for gpt-oss-120b (3/4/0): set it in .env.
 LLM_API_KEY = os.getenv("LLM_API_KEY") or ""
 try:
     LLM_EXTRA_PARAMS = json.loads(os.getenv("LLM_EXTRA_PARAMS") or "{}")  # provider-only request fields, as JSON

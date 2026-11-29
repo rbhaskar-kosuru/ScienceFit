@@ -1,12 +1,27 @@
+"""FastAPI app: /ask and /health. Models load on the first /ask, not at import, so the API starts fast and
+/health never loads the reranker (torch)."""
+from functools import lru_cache
+
 import ollama
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from pydantic import BaseModel, Field
 
 from . import config
+from .ingest import VectorStore
 from .rag import RAG
 
 app = FastAPI(title="ScienceFit")
-rag = RAG()
+
+
+@lru_cache(maxsize=1)
+def get_store() -> VectorStore:
+    return VectorStore()
+
+
+@lru_cache(maxsize=1)
+def get_rag() -> RAG:
+    """Built on the first /ask (loads the reranker), then reused. Tests swap it with app.dependency_overrides."""
+    return RAG(store=get_store())
 
 
 class Query(BaseModel):
@@ -15,13 +30,13 @@ class Query(BaseModel):
 
 
 @app.get("/health")
-def health() -> dict:
+def health(store: VectorStore = Depends(get_store)) -> dict:
     try:
         ollama.list()
         ollama_up = True
     except Exception:  # connection errors vary by ollama client version
         ollama_up = False
-    chunks = rag.store.count()
+    chunks = store.count()
     return {
         "status": "ok" if ollama_up and chunks else "degraded",
         "ollama": ollama_up,
@@ -32,5 +47,5 @@ def health() -> dict:
 
 
 @app.post("/ask")
-def ask(q: Query) -> dict:
+def ask(q: Query, rag: RAG = Depends(get_rag)) -> dict:
     return rag.ask(q.question, top_k=q.top_k)

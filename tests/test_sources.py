@@ -1,7 +1,4 @@
 """Evidence labels on sources: rag.sources(), the /ask schema and the UI. Store, reranker, LLM and API are faked."""
-import importlib
-import sys
-
 import pytest
 import requests
 from src import config, rag
@@ -82,17 +79,17 @@ def test_refused_answers_are_unchanged():
 # --- API schema ---
 
 @pytest.fixture
-def api(monkeypatch):
-    """src.api with a RAG built on fakes: no Chroma, reranker or LLM."""
+def api():
+    """src.api with a RAG built on fakes (no Chroma, reranker or LLM), swapped in through FastAPI's dependency seam."""
+    from fastapi.testclient import TestClient
+    from src import api as module
     hits = [hit("a_2020", 0, design="narrative_review", secondhand=True, title="A"),
             hit("b_2021", 1, design="meta_analysis", secondhand=True, section="discussion"),
             hit("c_2022", 2, design="position_stand", secondhand=False, title="C")]
-    monkeypatch.setattr(rag, "RAG", lambda: RAG(FakeStore(hits), FakeReranker([3.0, 2.0, 1.0]), lambda s, p: "Yes [a_2020]."))
-    sys.modules.pop("src.api", None)
-    from fastapi.testclient import TestClient
-    module = importlib.import_module("src.api")
+    module.app.dependency_overrides[module.get_rag] = lambda: RAG(FakeStore(hits), FakeReranker([3.0, 2.0, 1.0]),
+                                                                  lambda s, p: "Yes [a_2020].")
     yield TestClient(module.app)
-    sys.modules.pop("src.api", None)
+    module.app.dependency_overrides.clear()
 
 
 def test_ask_returns_evidence_per_source_and_secondhand_per_chunk(api):

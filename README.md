@@ -1,6 +1,8 @@
 # ScienceFit
 
-ScienceFit is a RAG chatbot I built to answer resistance-training questions from a curated library of peer-reviewed papers. The model sees only retrieved passages, is told to cite every claim with a paper ID, and each ID is checked against what was retrieved. If no passage clears a relevance threshold, it refuses without calling the model. The library is 23 open-access papers (2,218 chunks). On a 7-question smoke test with `gpt-oss-120b`, 0 of 7 answers were judged wrong (3 good, 4 ok). It runs on an 8 GB MacBook Pro (M3) with a local 3B model, and any OpenAI-compatible model works through 3 `.env` settings.
+[![tests](https://github.com/rbhaskar-kosuru/ScienceFit/actions/workflows/tests.yml/badge.svg)](https://github.com/rbhaskar-kosuru/ScienceFit/actions/workflows/tests.yml)
+
+ScienceFit is a RAG chatbot I built to answer resistance-training questions from a curated library of peer-reviewed papers. The model sees only retrieved passages, is told to cite every claim with a paper ID, and each ID is checked against what was retrieved. If no passage clears a relevance threshold, it refuses without calling the model. The library is 23 open-access papers (2,218 chunks). On a 7-question smoke test with `gpt-oss-120b`, an LLM grader (Claude) rated the answers 3 good, 4 ok and 0 bad, and I checked all 7 grades and agreed. That is a smoke test, not a benchmark. It runs on an 8 GB MacBook Pro (M3) with a local 3B model, and any OpenAI-compatible model works through 3 `.env` settings.
 
 ```mermaid
 flowchart TB
@@ -21,13 +23,13 @@ flowchart TB
 
 ## How it got here
 
-| Iteration | Main change | Answers judged wrong (7 questions) |
+| Iteration | Main change | Smoke test: answers graded bad (7 questions, one graded run) |
 |---|---|---|
 | 1 | Cross-encoder reranker, refusal threshold, citation validator, curated papers (`llama3.2:3b`) | not scored on these questions |
 | 2 | Section labels, contextual headers, per-paper caps, allowed-ID list (`llama3.2:3b`, prompt v1) | 3 / 7 |
 | 3 | Generic LLM client, `gpt-oss-120b`, prompt v2 | 0 / 7 |
 
-Seven questions is a smoke test, not a benchmark. The grades predate the latest re-ingest (better section labels, study designs from PubMed). A larger retrieval eval (recall, MRR) is next.
+Seven questions is a smoke test, not a benchmark: these numbers show progress on the same questions, not general accuracy. The grades predate the latest re-ingest (better section labels, study designs from PubMed). A larger retrieval eval (recall, MRR) is next.
 
 ## Quick start
 
@@ -46,7 +48,7 @@ uvicorn src.api:app       # terminal 1
 streamlit run app.py      # terminal 2 (same venv)
 ```
 
-One curate run downloads up to 20 PDFs, so your library will differ from mine. The first API start downloads the reranker from Hugging Face. No `.env` is needed for a local run.
+One curate run downloads up to 20 PDFs, so your library will differ from mine. The first question downloads the reranker from Hugging Face (models load on the first `/ask`, not at API start). No `.env` is needed for a local run.
 
 To use a hosted model, put this in `.env` (see `.env.example`) and restart the API:
 
@@ -54,7 +56,7 @@ To use a hosted model, put this in `.env` (see `.env.example`) and restart the A
 LLM_BASE_URL=https://api.groq.com/openai/v1
 LLM_MODEL=openai/gpt-oss-120b
 LLM_API_KEY=gsk_...
-LLM_PROMPT_VERSION=v2     # optional; the default is v1
+LLM_PROMPT_VERSION=v2     # gpt-oss-120b's best prompt; the default, v1, is the 3B's best
 ```
 
 The question and the retrieved passages are then sent to that provider. Embeddings and reranking stay local.
@@ -74,7 +76,7 @@ All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/a
 `python -m evals.run_smoke` runs 9 questions: 7 to answer and 2 that must be refused.
 
 - **Auto-check:** passes if the answer cites at least one expected paper, or refuses when it must. It can't tell whether the claims are right: `gpt-oss-120b` passes 9 of 9 with prompt v2 and with v3 to v5.
-- **Grading:** each claim in the 7 answers was graded by an LLM (Claude) against the passages the model saw, and each answer rated good, ok or bad. I spot-checked 5 grades and agreed.
+- **Grading:** each claim in the 7 answers was graded by an LLM (Claude) against the passages the model saw, and each answer rated good, ok or bad. For the headline result (`gpt-oss-120b` with v2) I checked all 7 grades and agreed; the rest of the table was spot-checked (5 grades, agreed).
 
 | Model | Prompt | Good | Ok | Bad |
 |---|---|---|---|---|
@@ -83,7 +85,7 @@ All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/a
 | `gpt-oss-120b` | v1 | 3 | 4 | 0 |
 | `gpt-oss-120b` | v2 | 3 | 4 | 0 |
 
-Retrieval was identical across all four, one graded run each. With v1, `gpt-oss-120b` first passed 4 of 9 on the auto-check because it wrote `【id】` instead of `[id]`; the validator now normalises that. I use `gpt-oss-120b` with v2 when hosted (no author names in either v2 run) and the 3B model with v1 locally. Prompts v3 to v5 stay opt-in: v3 and v4 read more easily but combined numbers from passages (v4 scored 3 good, 3 ok, 1 bad), and v5 marks second-hand evidence but still presents one narrative review as a finding.
+Retrieval was identical across all four, one graded run each. With v1, `gpt-oss-120b` first passed 4 of 9 on the auto-check because it wrote `【id】` instead of `[id]`; the validator now normalises that. I use `gpt-oss-120b` with v2 when hosted (no author names in either v2 run) and the 3B model with v1 locally. v1 stays the code default because the default model is the local 3B, and v1 is its best prompt. Prompts v3 to v5 stay opt-in: v3 and v4 read more easily but combined numbers from passages (v4 scored 3 good, 3 ok, 1 bad), and v5 marks second-hand evidence but still presents one narrative review as a finding.
 
 ## Project structure
 
@@ -101,7 +103,7 @@ src/redact.py            strips API keys from error text
 src/api.py               FastAPI: /ask, /health
 evals/run_smoke.py       smoke eval
 evals/smoke.json         questions and expected papers
-evals/*.txt              saved answers from earlier runs
+evals/archive/           saved answers from earlier runs (old auto-check; see its README)
 evals/runs/              outputs with paper passages (gitignored)
 tests/conftest.py        blanks .env settings, blocks the network
 tests/test_pipeline.py   curation, ingest, retrieval, citations
@@ -111,10 +113,12 @@ tests/test_gate.py       relevance gate, audit, population tag
 tests/test_sources.py    evidence labels on sources
 tests/test_llm.py        LLM client, prompts, eval output
 tests/test_secrets.py    no key in errors, output, logs or tracked files
+tests/test_api.py        API loads no models at import; /health needs only the store
 docs/                    configuration and API reference
+.github/workflows/       CI: pytest on every push and pull request
 ```
 
-Run `pytest` (302 tests, no network). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (305 tests, no network; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 

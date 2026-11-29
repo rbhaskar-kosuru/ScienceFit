@@ -1,5 +1,13 @@
 """Versioned prompts. Plain system/user text only, so any generator can use them.
-config.LLM_PROMPT_VERSION picks one; the smoke eval can override it with --prompt-version."""
+config.LLM_PROMPT_VERSION picks one; the smoke eval can override it with --prompt-version.
+
+v1: the code default, for the local llama3.2:3b (its best: good/ok/bad 0/4/3, vs 0/2/5 with v2).
+v2: the hosted default, for gpt-oss-120b (3/4/0), set with LLM_PROMPT_VERSION=v2 in .env.
+v3-v5: experiments, opt-in, not adopted (see docs/configuration.md):
+  v3 reads better but combined numbers and overstated a "Yes";
+  v4 still combined numbers and scored 3/3/1 against v2's 3/4/0;
+  v5 marks second-hand evidence but still presents a narrative review as a finding.
+"""
 from typing import Callable, NamedTuple
 
 SYSTEM_PROMPT = (
