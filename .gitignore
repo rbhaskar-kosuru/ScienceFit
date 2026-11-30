@@ -1,6 +1,7 @@
 # Data — keep folder structure, ignore contents
 data/papers/*
 data/chroma/*
+data/qdrant/
 data/xml/*
 data/abstracts/*
 !data/papers/.gitkeep
@@ -11,6 +12,9 @@ data/curation_manifest.json
 data/curation_manifest.tmp
 data/llm_check.json
 data/llm_check.tmp
+
+# FastEmbed model cache (config.MODEL_CACHE_DIR)
+.cache/
 
 # Python
 __pycache__/

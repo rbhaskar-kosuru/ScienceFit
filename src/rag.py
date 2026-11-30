@@ -4,7 +4,8 @@ import math
 import argparse
 
 from . import config, llm
-from .ingest import VectorStore, contextual_header
+from .ingest import contextual_header
+from .store import VectorStore
 from .prompts import get_prompt
 
 NO_EVIDENCE = (
@@ -26,7 +27,7 @@ class RAG:
     def __init__(self, store=None, reranker=None, generate=llm.generate, prompt_version: str | None = None):
         self.store = store or VectorStore()
         if reranker is None:
-            from .rerank import Reranker  # loads torch; kept out of module import
+            from .rerank import Reranker  # the model loads on the first score()
             reranker = Reranker()
         self.reranker = reranker
         self.generate = generate

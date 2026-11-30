@@ -132,8 +132,7 @@ def test_secondhand_ultrasound_abbreviation_is_not_own_work_and_tables_and_metho
     assert is_secondhand(text, "discussion") and not is_secondhand(text, "table") and not is_secondhand(text, "methods")
 
 
-def test_vector_store_saves_the_secondhand_flag(tmp_path, monkeypatch):
-    monkeypatch.setattr(ingest, "embed", lambda texts: [[1.0, 0.5, 0.2] for _ in texts])
-    store = ingest.VectorStore(path=tmp_path)
+def test_vector_store_saves_the_secondhand_flag(mem_store):
+    store = mem_store()
     store.add("a_2020", ["We found gains.", "Doe et al. [6] reported gains."], {"title": "T"}, ["results", "discussion"])
     assert {h["chunk_index"]: h["secondhand"] for h in store.query("q")} == {0: False, 1: True}

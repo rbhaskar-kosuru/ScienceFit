@@ -1,19 +1,24 @@
-"""Ingest: included manifest papers → sections → chunks (never crossing a section) → embeddings → Chroma.
+"""Ingest: included manifest papers → sections → chunks (never crossing a section) → embeddings → Qdrant.
 Sections come from Europe PMC JATS XML when the manifest says text_source "xml" and data/xml/<paper_id>.xml is
 usable (src/jats.py); otherwise from the PDF: strip line numbers, front matter and references, label sections;
 otherwise from the saved abstract (data/abstracts/<paper_id>.txt), as one "abstract" section. Each chunk records
 the text_source actually used.
 
-Always rebuilds from scratch into a staging collection, then swaps it in, so a failed run keeps the old index.
+Incremental: a paper is embedded only if it is new or its fingerprint changed (text source, text, chunking,
+embedder); papers no longer included are deleted, unchanged ones skipped. `--rebuild` embeds everything into a new
+collection and points the config.COLLECTION alias at it only when it is complete, so a failed run keeps the old
+index. Local Qdrant is one process at a time: stop the API before ingesting.
 """
 import re
+import sys
+import json
+import hashlib
 import logging
 import argparse
+from datetime import datetime
 from pathlib import Path
 from typing import Iterator, NamedTuple
 
-import ollama
-import chromadb
 from pypdf import PdfReader
 
 from . import config, jats, manifest
@@ -340,7 +345,7 @@ class PaperLoader:
 
     @staticmethod
     def _meta(record: dict) -> dict:
-        meta = {k: record[k] for k in META_FIELDS if record.get(k) not in (None, "")}  # Chroma rejects None
+        meta = {k: record[k] for k in META_FIELDS if record.get(k) not in (None, "")}
         return {**meta, "curated": True}
 
     @staticmethod
@@ -349,92 +354,109 @@ class PaperLoader:
         return "\f\n".join((page.extract_text() or "") for page in reader.pages)  # form feeds mark page ends for tables
 
 
-def embed(texts: list[str]) -> list[list[float]]:
-    vectors = []
-    for i in range(0, len(texts), config.EMBED_BATCH):
-        vectors.extend(ollama.embed(model=config.EMBED_MODEL, input=texts[i:i + config.EMBED_BATCH])["embeddings"])
-    return vectors
+def fingerprint(paper_id: str, source: str, chunks: list[str], sections: list[str], meta: dict,
+                embed_model: str = config.EMBED_MODEL) -> str:
+    """What the paper's vectors depend on: text source, the embedded text (contextual header + chunk: covers the
+    title, sections and chunk text), the chunking settings, prefix and embedder. Same fingerprint: no re-embed."""
+    return _hash({"paper": paper_id, "source": source, "model": embed_model, "prefix": config.DOC_PREFIX,
+                  "chunking": [config.CHUNK_SIZE, config.CHUNK_OVERLAP],
+                  "texts": [contextual_header(meta.get("title"), sec) + c for c, sec in zip(chunks, sections)]})
 
 
-class VectorStore:
-    def __init__(self, path: Path = config.CHROMA_DIR, name: str = config.COLLECTION, reset: bool = False):
-        self.client = chromadb.PersistentClient(path=str(path))
-        self.name = name
-        if reset:
-            self._drop(name)
-        self.collection = self.client.get_or_create_collection(name, metadata={"hnsw:space": "cosine"})
-
-    def _drop(self, name: str) -> None:
-        try:
-            self.client.delete_collection(name)
-        except Exception:  # collection doesn't exist yet; error type differs across chromadb versions
-            pass
-
-    def promote(self, name: str = config.COLLECTION) -> None:
-        """Replace collection `name` with this one (used to swap a finished staging build in)."""
-        self._drop(name)
-        self.collection.modify(name=name)
-        self.name = name
-
-    def add(self, paper_id: str, chunks: list[str], meta: dict, sections: list[str] | None = None) -> None:
-        self.collection.delete(where={"paper": paper_id})  # re-ingesting a paper replaces its old chunks
-        if not chunks:
-            return
-        sections = sections or ["unknown"] * len(chunks)
-        narrative = meta.get("design") == "narrative_review"  # no findings of its own: every chunk is second-hand
-        self.collection.add(
-            ids=[f"{paper_id}::{i}" for i in range(len(chunks))],
-            embeddings=embed([config.DOC_PREFIX + contextual_header(meta.get("title"), sec) + c
-                              for c, sec in zip(chunks, sections)]),
-            documents=chunks,  # raw text: the header is only for embedding
-            metadatas=[{**meta, "paper": paper_id, "chunk_index": i, "section": sec,
-                        "secondhand": narrative or is_secondhand(c, sec)}
-                       for i, (c, sec) in enumerate(zip(chunks, sections))],
-        )
-
-    def query(self, question: str, k: int = config.CANDIDATE_K) -> list[dict]:
-        n = min(k, self.count())
-        if n == 0:
-            return []
-        res = self.collection.query(
-            query_embeddings=embed([config.QUERY_PREFIX + question]),
-            n_results=n,
-            include=["documents", "metadatas", "distances"],
-        )
-        return [
-            {"text": doc, "distance": dist, **meta}
-            for doc, meta, dist in zip(res["documents"][0], res["metadatas"][0], res["distances"][0])
-        ]
-
-    def count(self) -> int:
-        return self.collection.count()
+def meta_hash(meta: dict) -> str:
+    """The rest of the payload (score, design, year...): a change updates payloads only, without re-embedding."""
+    return _hash(meta)
 
 
-def ingest_all(papers_dir: Path = config.PAPERS_DIR, records: list[dict] | None = None,
-               path: Path = config.CHROMA_DIR, xml_dir: Path = config.XML_DIR,
-               abstracts_dir: Path = config.ABSTRACTS_DIR) -> int:
+def _hash(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:32]
+
+
+def chunk_paper(labelled: list[tuple[str, str]], chunker: "Chunker") -> tuple[list[str], list[str]]:
+    chunks, sections = [], []
+    for label, section_text in labelled:
+        pieces = chunker.split(section_text)
+        chunks += pieces
+        sections += [label] * len(pieces)
+    return chunks, sections
+
+
+def ingest_all(papers_dir: Path = config.PAPERS_DIR, records: list[dict] | None = None, store=None,
+               rebuild: bool = False, xml_dir: Path = config.XML_DIR, abstracts_dir: Path = config.ABSTRACTS_DIR,
+               alias: str = config.COLLECTION) -> dict:
+    """Bring the index in line with the manifest's included papers. Returns counts:
+    added, changed (re-embedded), metadata (payload only), deleted, unchanged, chunks (total in the index).
+
+    Incremental (default): only new or changed papers are embedded; papers no longer included are deleted.
+    `rebuild`, or no index yet: everything goes into a new collection, and the alias switches to it only when it is
+    complete; a failed rebuild deletes the new collection and leaves the alias (the working index) untouched."""
+    from .store import VectorStore, chunk_payloads
+    store = store if store is not None else VectorStore(alias)
     loader, chunker = PaperLoader(papers_dir, records, xml_dir, abstracts_dir), Chunker()
     if warnings := loader.warnings():
         print("Warning: these PDFs are NOT ingested:\n" + "\n".join(warnings))
-    store = VectorStore(path, name=config.COLLECTION + "_staging", reset=True)
-    total = 0
-    for paper_id, labelled, meta in loader.load():
-        chunks, sections = [], []
-        for label, section_text in labelled:
-            pieces = chunker.split(section_text)
-            chunks += pieces
-            sections += [label] * len(pieces)
-        store.add(paper_id, chunks, meta, sections)
-        total += len(chunks)
-        counts = ", ".join(f"{label} {sections.count(label)}" for label in dict.fromkeys(sections))
-        print(f"[{paper_id}] {loader.sources[paper_id]}: {len(chunks)} chunks ({counts})")
-    store.promote()
-    return total
+    counts = dict.fromkeys(("added", "changed", "metadata", "deleted", "unchanged"), 0)
+    previous = store.target(alias)
+    rebuild = rebuild or not store.exists(alias)
+    if rebuild:
+        building = f"{alias}__{datetime.now():%Y%m%d_%H%M%S_%f}"
+        store.create(building)
+        store.name, existing = building, {}
+    else:
+        store.name, existing = alias, store.papers()
+    try:
+        seen = set()
+        for paper_id, labelled, meta in loader.load():
+            seen.add(paper_id)
+            chunks, sections = chunk_paper(labelled, chunker)
+            fp, mh = fingerprint(paper_id, loader.sources[paper_id], chunks, sections, meta), meta_hash(meta)
+            old = existing.get(paper_id)
+            if old and old["fingerprint"] == fp and old["meta_hash"] == mh:
+                counts["unchanged"] += 1
+                continue
+            if old and old["fingerprint"] == fp:
+                store.set_payloads(paper_id, chunk_payloads(paper_id, chunks, meta, sections, fp, mh))
+                counts["metadata"] += 1
+                print(f"[{paper_id}] metadata updated ({len(chunks)} chunks, not re-embedded)")
+                continue
+            store.add(paper_id, chunks, meta, sections, fingerprint=fp, meta_hash=mh)
+            counts["changed" if old else "added"] += 1
+            by_section = ", ".join(f"{label} {sections.count(label)}" for label in dict.fromkeys(sections))
+            print(f"[{paper_id}] {'re-embedded' if old else 'added'} from {loader.sources[paper_id]}: "
+                  f"{len(chunks)} chunks ({by_section})")
+        for paper_id in sorted(set(existing) - seen):
+            store.delete_paper(paper_id)
+            counts["deleted"] += 1
+            print(f"[{paper_id}] deleted: no longer included")
+    except BaseException:
+        if rebuild:
+            store.drop(building)
+            print(f"Rebuild failed: {building} deleted; {alias} still points to {previous or 'nothing'}.")
+        store.name = alias
+        raise
+    if rebuild:
+        store.point_alias(alias, building)
+        if previous and previous != building:
+            store.drop(previous)
+        store.name = alias
+    counts["chunks"] = store.count()
+    return counts
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Sync the vector index with the papers the manifest marks as included.")
+    ap.add_argument("--rebuild", action="store_true",
+                    help="embed everything into a new collection; switch to it only when it is complete")
+    args = ap.parse_args()
+    from .store import StoreError
+    try:
+        counts = ingest_all(rebuild=args.rebuild)
+    except StoreError as e:
+        print(f"Ingest failed: {e}", file=sys.stderr)
+        sys.exit(1)
+    print("Done. " + ", ".join(f"{k} {v}" for k, v in counts.items() if k != "chunks")
+          + f". {counts['chunks']} chunks in {config.COLLECTION}.")
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Rebuild Chroma from the papers the manifest marks as included.")
-    ap.add_argument("--reset", action="store_true", help=argparse.SUPPRESS)  # no-op: every run rebuilds
-    ap.parse_args()
-    n = ingest_all()
-    print(f"Done. {n} chunks ingested.")
+    main()

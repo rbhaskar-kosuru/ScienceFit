@@ -3,7 +3,7 @@ import math
 
 import pytest
 from src import curate, ingest, manifest
-from src.ingest import Chunker, PaperLoader, VectorStore
+from src.ingest import Chunker, PaperLoader
 from src.prompts import SYSTEM_PROMPT, build_prompt
 from src.rag import RAG, NO_EVIDENCE, select, validate_citations
 
@@ -103,9 +103,8 @@ def test_loader_ingests_only_included_papers_and_warns_about_the_rest(tmp_path, 
     assert loader.warnings() == ["  excluded weak_2010: score 0.4 below 0.65", "  not in manifest: my_notes.pdf"]
 
 
-def test_vector_store_replaces_stale_chunks_and_returns_metadata(tmp_path, monkeypatch):
-    monkeypatch.setattr(ingest, "embed", lambda texts: [[float(len(t)), 1.0, 0.5] for t in texts])
-    store = VectorStore(path=tmp_path)
+def test_vector_store_replaces_stale_chunks_and_returns_metadata(mem_store):
+    store = mem_store()
     store.add("a_2020", ["one", "two", "three"], {"title": "A", "curated": True})
     store.add("a_2020", ["only chunk"], {"title": "A", "curated": True})
     assert store.count() == 1
@@ -400,18 +399,6 @@ def test_curate_failure_keeps_previous_manifest(tmp_path, monkeypatch, capsys):
     assert "Previous manifest kept" in capsys.readouterr().err
 
 
-def test_ingest_rebuilds_from_scratch_and_swaps_in_only_when_done(tmp_path, monkeypatch):
-    monkeypatch.setattr(ingest, "embed", lambda texts: [[float(len(t)), 1.0, 0.5] for t in texts])
-    monkeypatch.setattr(PaperLoader, "_extract", staticmethod(lambda path: "Abstract\nnew body"))
-    VectorStore(path=tmp_path).add("stale_2001", ["old chunk"], {"title": "Stale"})
-    (tmp_path / "new_2020.pdf").touch()
-    records = [{"paper_id": "new_2020", "pdf_file": "new_2020.pdf", "included": True, "title": "New"}]
-    assert ingest.ingest_all(papers_dir=tmp_path, records=records, path=tmp_path) == 1
-    store = VectorStore(path=tmp_path)
-    assert store.count() == 1 and store.query("q")[0]["paper"] == "new_2020"
-    assert [c.name for c in store.client.list_collections()] == [ingest.config.COLLECTION]
-
-
 def test_smoke_check_passes_on_expected_citation_or_required_refusal():
     from evals.run_smoke import check
     answer = {"refused": False, "unverified_citations": ["Smith 2019"],
@@ -448,13 +435,11 @@ def test_label_sections_without_headings_is_one_unknown_section():
     assert ingest.label_sections(text) == [("unknown", text)]
 
 
-def test_ingest_embeds_contextual_header_but_stores_raw_chunk(tmp_path, monkeypatch):
-    embedded = []
-    monkeypatch.setattr(ingest, "embed", lambda texts: embedded.extend(texts) or [[1.0, 0.5, 0.2] for _ in texts])
-    store = VectorStore(path=tmp_path)
+def test_ingest_embeds_contextual_header_but_stores_raw_chunk(mem_store):
+    store = mem_store()
     store.add("a_2020", ["We found gains.", "Prior work."], {"title": "Volume"}, ["results", "unknown"])
-    assert embedded == [ingest.config.DOC_PREFIX + "Paper: Volume. Section: results.\nWe found gains.",
-                        ingest.config.DOC_PREFIX + "Paper: Volume.\nPrior work."]
+    assert store.embedder.documents == ["Paper: Volume. Section: results.\nWe found gains.",
+                                        "Paper: Volume.\nPrior work."]  # the Embedder adds DOC_PREFIX
     docs = {h["chunk_index"]: (h["text"], h["section"]) for h in store.query("q")}
     assert docs == {0: ("We found gains.", "results"), 1: ("Prior work.", "unknown")}
 

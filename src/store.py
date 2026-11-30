@@ -1,0 +1,210 @@
+"""Vector store: Qdrant, cosine. Local mode (on disk in config.QDRANT_DIR) unless config.QDRANT_URL is set (a Qdrant
+server or Qdrant Cloud, with QDRANT_API_KEY sent in a header).
+
+Each chunk is one point. Point IDs are deterministic (paper_id + chunk index), so re-adding a paper overwrites its
+points in place. The payload is the chunk metadata (paper, chunk_index, section, secondhand, text_source, the
+manifest fields), the raw chunk text, and two hashes ingest uses to skip unchanged papers: `fingerprint` (what the
+vectors depend on) and `meta_hash` (the rest of the payload).
+
+Local mode allows one process at a time: stop the API before ingesting, or run Qdrant in Docker.
+Errors name the service and what failed; they never carry the API key (src/redact.py) or the request headers.
+"""
+import re
+import uuid
+from functools import wraps
+from pathlib import Path
+
+from . import config
+from .ingest import contextual_header, is_secondhand
+from .redact import redact
+
+POINT_NAMESPACE = uuid.UUID("5f0c6a52-3c1e-4a8e-9d0b-2a7e1c9b6f41")  # fixed: the same chunk always gets the same ID
+INTERNAL = ("fingerprint", "meta_hash")  # payload fields for ingest only; not returned with hits
+URL = re.compile(r"\b(?:https?|grpc)://\S+")
+LOCKED_HINT = "stop the API (or any other process using the store) before ingesting, or run Qdrant in Docker"
+
+
+class StoreError(RuntimeError):
+    pass
+
+
+def point_id(paper_id: str, index: int) -> str:
+    return str(uuid.uuid5(POINT_NAMESPACE, f"{paper_id}::{index}"))
+
+
+def _fail(what: str, e: Exception) -> StoreError:
+    """Service, operation and error type; the message without keys, URLs or local paths."""
+    hint = f"; {LOCKED_HINT}" if "already accessed" in str(e) else ""
+    detail = URL.sub("<url>", redact(e, config.QDRANT_API_KEY))
+    detail = detail.replace(str(config.QDRANT_DIR), "<QDRANT_DIR>")[:300]
+    return StoreError(f"Qdrant: {what} failed ({type(e).__name__}: {detail}){hint}")
+
+
+def guarded(what: str):
+    """Re-raise any client error as a StoreError with the key redacted and the original chain dropped (the chain
+    could hold the request)."""
+    def wrap(fn):
+        @wraps(fn)
+        def inner(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except StoreError:
+                raise
+            except Exception as e:
+                raise _fail(what, e) from None
+        return inner
+    return wrap
+
+
+@guarded("opening the store")
+def connect(path: Path | str = config.QDRANT_DIR, url: str | None = None, api_key: str | None = None):
+    """A QdrantClient: `url` (default config.QDRANT_URL) for a server, else local mode at `path`
+    (":memory:" for tests)."""
+    from qdrant_client import QdrantClient
+    url = config.QDRANT_URL if url is None else url
+    api_key = config.QDRANT_API_KEY if api_key is None else api_key
+    if url:
+        return QdrantClient(url=url, api_key=api_key or None, timeout=30)
+    if str(path) == ":memory:":
+        return QdrantClient(location=":memory:")
+    Path(path).mkdir(parents=True, exist_ok=True)
+    return QdrantClient(path=str(path))
+
+
+class VectorStore:
+    """`name` is the collection or alias searched and written (config.COLLECTION is an alias, see ingest)."""
+
+    def __init__(self, name: str = config.COLLECTION, client=None, embedder=None, path: Path | str = config.QDRANT_DIR):
+        self.client = client if client is not None else connect(path)
+        self.name = name
+        if embedder is None:
+            from .embed import Embedder  # the model loads on first use
+            embedder = Embedder()
+        self.embedder = embedder
+
+    # --- collections ---
+
+    @guarded("checking the collection")
+    def exists(self, name: str | None = None) -> bool:
+        return self.client.collection_exists(name or self.name)
+
+    @guarded("creating the collection")
+    def create(self, name: str) -> None:
+        from qdrant_client import models
+        self.client.create_collection(name, vectors_config=models.VectorParams(
+            size=self.embedder.dim, distance=models.Distance.COSINE))
+        if config.QDRANT_URL:  # local mode has no payload indexes (it scans); a server uses them for filters
+            for field, kind in (("paper", models.PayloadSchemaType.KEYWORD),
+                                ("chunk_index", models.PayloadSchemaType.INTEGER)):
+                self.client.create_payload_index(name, field, field_schema=kind)
+
+    @guarded("deleting a collection")
+    def drop(self, name: str) -> None:
+        if self.client.collection_exists(name):
+            self.client.delete_collection(name)
+
+    @guarded("reading the aliases")
+    def target(self, alias: str | None = None) -> str | None:
+        """The collection an alias points to, or None."""
+        alias = alias or self.name
+        return next((a.collection_name for a in self.client.get_aliases().aliases if a.alias_name == alias), None)
+
+    @guarded("switching the alias")
+    def point_alias(self, alias: str, collection: str) -> None:
+        """Point `alias` at `collection` in one operation: searches see the old index or the new one, never none."""
+        from qdrant_client import models
+        ops = []
+        if self.target(alias):
+            ops.append(models.DeleteAliasOperation(delete_alias=models.DeleteAlias(alias_name=alias)))
+        ops.append(models.CreateAliasOperation(create_alias=models.CreateAlias(collection_name=collection,
+                                                                               alias_name=alias)))
+        self.client.update_collection_aliases(change_aliases_operations=ops)
+
+    # --- points ---
+
+    def add(self, paper_id: str, chunks: list[str], meta: dict, sections: list[str] | None = None,
+            fingerprint: str = "", meta_hash: str = "") -> None:
+        """Embed and write a paper's chunks. Re-adding a paper replaces its old chunks: points are overwritten in
+        place, then any left over from a longer earlier version are deleted, so the paper is never missing."""
+        if not chunks:
+            self.delete_paper(paper_id)
+            return
+        sections = sections or ["unknown"] * len(chunks)
+        vectors = self.embedder.embed_documents([contextual_header(meta.get("title"), sec) + c
+                                                 for c, sec in zip(chunks, sections)])
+        payloads = chunk_payloads(paper_id, chunks, meta, sections, fingerprint, meta_hash)
+        self._upsert(paper_id, vectors, payloads)
+
+    @guarded("writing points")
+    def _upsert(self, paper_id: str, vectors: list[list[float]], payloads: list[dict]) -> None:
+        from qdrant_client import models
+        points = [models.PointStruct(id=point_id(paper_id, p["chunk_index"]), vector=v, payload=p)
+                  for v, p in zip(vectors, payloads)]
+        for i in range(0, len(points), 256):
+            self.client.upsert(self.name, points=points[i:i + 256])
+        self._delete(paper_id, from_index=len(points))
+
+    @guarded("updating payloads")
+    def set_payloads(self, paper_id: str, payloads: list[dict]) -> None:
+        """Replace the payloads of a paper's points (vectors untouched): metadata changed, text didn't."""
+        for p in payloads:
+            self.client.overwrite_payload(self.name, payload=p, points=[point_id(paper_id, p["chunk_index"])])
+
+    def delete_paper(self, paper_id: str) -> None:
+        self._delete(paper_id)
+
+    @guarded("deleting points")
+    def _delete(self, paper_id: str, from_index: int = 0) -> None:
+        from qdrant_client import models
+        must = [models.FieldCondition(key="paper", match=models.MatchValue(value=paper_id))]
+        if from_index:
+            must.append(models.FieldCondition(key="chunk_index", range=models.Range(gte=from_index)))
+        self.client.delete(self.name, points_selector=models.FilterSelector(filter=models.Filter(must=must)))
+
+    @guarded("listing papers")
+    def papers(self) -> dict[str, dict]:
+        """paper_id -> {"fingerprint", "meta_hash", "chunks"} for every paper in the collection."""
+        out, offset = {}, None
+        while True:
+            points, offset = self.client.scroll(self.name, limit=1024, offset=offset, with_vectors=False,
+                                                with_payload=["paper", "fingerprint", "meta_hash"])
+            for p in points:
+                entry = out.setdefault(p.payload["paper"], {"fingerprint": p.payload.get("fingerprint", ""),
+                                                            "meta_hash": p.payload.get("meta_hash", ""), "chunks": 0})
+                entry["chunks"] += 1
+                if (entry["fingerprint"], entry["meta_hash"]) != (p.payload.get("fingerprint", ""),
+                                                                  p.payload.get("meta_hash", "")):
+                    entry["fingerprint"] = entry["meta_hash"] = ""  # mixed versions: treat as changed
+            if offset is None:
+                return out
+
+    def query(self, question: str, k: int = config.CANDIDATE_K) -> list[dict]:
+        if self.count() == 0:
+            return []
+        return self._search(self.embedder.embed_query(question), k)
+
+    @guarded("searching")
+    def _search(self, vector: list[float], k: int) -> list[dict]:
+        res = self.client.query_points(self.name, query=vector, limit=k, with_payload=True).points
+        return [{"distance": 1 - p.score, **{f: v for f, v in p.payload.items() if f not in INTERNAL}} for p in res]
+
+    @guarded("counting points")
+    def count(self) -> int:
+        if not self.client.collection_exists(self.name):
+            return 0
+        return self.client.count(self.name, exact=True).count
+
+    def close(self) -> None:
+        try:
+            self.client.close()  # releases the local-mode lock
+        except Exception:
+            pass
+
+
+def chunk_payloads(paper_id: str, chunks: list[str], meta: dict, sections: list[str], fingerprint: str = "",
+                   meta_hash: str = "") -> list[dict]:
+    narrative = meta.get("design") == "narrative_review"  # no findings of its own: every chunk is second-hand
+    return [{**meta, "paper": paper_id, "chunk_index": i, "section": sec,
+             "secondhand": narrative or is_secondhand(c, sec), "text": c,
+             "fingerprint": fingerprint, "meta_hash": meta_hash}
+            for i, (c, sec) in enumerate(zip(chunks, sections))]
