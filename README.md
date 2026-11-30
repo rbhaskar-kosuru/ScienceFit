@@ -126,7 +126,7 @@ docs/                    configuration and API reference
 .github/workflows/       CI: pytest on every push and pull request
 ```
 
-Run `pytest` (408 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (410 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 
