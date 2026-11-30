@@ -23,5 +23,5 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip check
-      - name: Run tests (fake models, in-memory Qdrant: no downloads)
+      - name: "Run tests (fake models, in-memory Qdrant: no downloads)"
         run: pytest -q
