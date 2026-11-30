@@ -513,9 +513,10 @@ def test_llm_overrides_replace_the_label_and_are_recorded():
     assert curate.llm_in(a) and not curate.llm_in(b)
 
 
-def test_configured_overrides_are_the_two_decided_papers():
+def test_configured_overrides_are_the_decided_papers_and_edwards_2023_is_gone():
     assert {o["label"] for o in config.CURATE_LLM_OVERRIDES.values()} == {"in"}
-    assert len(config.CURATE_LLM_OVERRIDES) == 2 and config.CURATE_ABSTRACT_MIN_SCORE == 0.85
+    assert list(config.CURATE_LLM_OVERRIDES) == ["https://openalex.org/W4317425954"]  # plyometrics (chen_2023)
+    assert config.CURATE_ABSTRACT_MIN_SCORE == 0.85
     assert all(o["reason"] for o in config.CURATE_LLM_OVERRIDES.values())
 
 

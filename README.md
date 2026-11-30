@@ -2,13 +2,13 @@
 
 [![tests](https://github.com/rbhaskar-kosuru/ScienceFit/actions/workflows/tests.yml/badge.svg)](https://github.com/rbhaskar-kosuru/ScienceFit/actions/workflows/tests.yml)
 
-ScienceFit is a RAG chatbot I built to answer resistance-training questions from a curated library of peer-reviewed papers. The model sees only retrieved passages, is told to cite every claim with a paper ID, and each ID is checked against what was retrieved. If no passage clears a relevance threshold, it refuses without calling the model. The library is 100 papers (6,160 chunks): 59 read from publisher XML, 12 from PDF and 29 from the abstract only (79 of the 100 are open access). Full text comes first: a paper with only its abstract gets in only if it is a landmark paper, scoring 0.85 or more. On a 7-question smoke test with `gpt-oss-120b`, an LLM grader (Claude) rated the answers 3 good, 4 ok and 0 bad, and I checked all 7 grades and agreed. Those grades are from the earlier 23-paper library. That is a smoke test, not a benchmark. It runs on an 8 GB MacBook Pro (M3) with a local 3B model, and any OpenAI-compatible model works through 3 `.env` settings.
+ScienceFit is a RAG chatbot I built to answer resistance-training questions from a curated library of peer-reviewed papers. The model sees only retrieved passages, is told to cite every claim with a paper ID, and each ID is checked against what was retrieved. If no passage clears a relevance threshold, it refuses without calling the model. The library is 100 papers (6,160 chunks): 59 read from publisher XML, 12 from PDF and 29 from the abstract only (79 of the 100 are open access). Full text comes first: a paper with only its abstract gets in only if it is a landmark paper, scoring 0.85 or more. On a 7-question smoke test with `gpt-oss-120b`, an LLM grader (Claude) rated the answers 3 good, 4 ok and 0 bad, and I checked all 7 grades and agreed. Those grades are from the earlier 23-paper library. That is a smoke test, not a benchmark. Retrieval runs in-process on CPU (FastEmbed ONNX models and Qdrant, no GPU, no torch). It runs on an 8 GB MacBook Pro (M3) with a local 3B model, and any OpenAI-compatible model works through 3 `.env` settings.
 
 ```mermaid
 flowchart TB
     subgraph offline["Offline: build the library"]
         direction LR
-        A["Curate<br/>OpenAlex + PubMed + LLM check<br/>XML, PDF or abstract"] --> B["Ingest<br/>sections, chunks"] --> C[("Chroma<br/>6,160 chunks")]
+        A["Curate<br/>OpenAlex + PubMed + LLM check<br/>XML, PDF or abstract"] --> B["Ingest<br/>sections, chunks<br/>changed papers only"] --> C[("Qdrant<br/>6,160 chunks")]
     end
     subgraph online["Online: answer a question"]
         direction LR
@@ -33,22 +33,22 @@ Seven questions is a smoke test, not a benchmark: these numbers show progress on
 
 ## Quick start
 
-You need Python (developed on 3.13) and [Ollama](https://ollama.com) running.
+You need Python (developed on 3.13). Embeddings and reranking run in-process, so [Ollama](https://ollama.com) is only needed for the default local LLM; with a hosted LLM in `.env`, skip it.
 
 ```bash
 git clone https://github.com/rbhaskar-kosuru/ScienceFit.git && cd ScienceFit
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-ollama pull llama3.2:3b && ollama pull nomic-embed-text
+ollama pull llama3.2:3b   # only for the local LLM
 
 python -m src.curate      # find papers, check scope, fetch the best text for each
-python -m src.ingest      # build the index
+python -m src.ingest      # build the index (later runs embed only new or changed papers)
 
-uvicorn src.api:app       # terminal 1
+uvicorn src.api:app       # terminal 1 (stop it before the next ingest: local Qdrant is one process at a time)
 streamlit run app.py      # terminal 2 (same venv)
 ```
 
-One curate run fills the library to 100 papers (`CURATE_TARGET_TOTAL`). The LLM scope check uses the LLM in `.env`; with none set, it asks your local Ollama model, which hasn't been validated for it. Search results change over time, so your library will differ from mine. The first question downloads the reranker from Hugging Face (models load on the first `/ask`, not at API start). No `.env` is needed for a local run.
+One curate run fills the library to 100 papers (`CURATE_TARGET_TOTAL`). The LLM scope check uses the LLM in `.env`; with none set, it asks your local Ollama model, which hasn't been validated for it. Search results change over time, so your library will differ from mine. The first ingest downloads the embedder and the first question the reranker from Hugging Face (610 MB in all, into `.cache/fastembed/`); models load on first use, not at API start. No `.env` is needed for a local run.
 
 To use a hosted model, put this in `.env` (see `.env.example`) and restart the API:
 
@@ -66,8 +66,8 @@ All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/a
 ## How it works
 
 1. **Curate** (`src/curate.py`, `src/fulltext.py`, `src/scope_check.py`). Searches OpenAlex with 29 queries (open access or not), drops off-topic papers with keyword rules, scores the rest (40% citations, 35% study design, 25% journal) and cuts those below 0.65. An LLM (`gpt-oss-120b`) then labels each remaining paper in or out of scope; labels are cached, and a paper already in the library is never dropped by it, only listed for review. Walking best score first, papers are added until the library has 100. Each gets the best text available: the publisher's JATS XML from Europe PMC, else an open-access PDF (OpenAlex's links, then Unpaywall's), else the abstract. Full text comes first: an abstract-only paper enters only at a score of 0.85 or more, and if it was screened on its title alone, the gate and the LLM check run again on its PubMed abstract. Study design comes from a title that declares it, then PubMed publication types, then keywords. The title goes first because PubMed tags a narrative review in this library as a meta-analysis.
-2. **Ingest** (`src/ingest.py`, `src/jats.py`). Reads the publisher's structured full text (JATS XML from Europe PMC) when the paper has it, so sections, tables and references come labelled; otherwise reads the PDF, strips front matter and references and labels sections from headings; otherwise uses the abstract, and the UI marks those sources "abstract only". Then it cuts 800-character chunks that never cross a section. Each chunk is embedded with its paper title and section, because "we found…" means little without them. The index is built in a staging collection and swapped in, so a failed run keeps the old one.
-3. **Retrieve** (`src/rag.py`, `src/rerank.py`). Vector search returns the 100 closest chunks, at most 4 per paper go on, and a cross-encoder reranks up to 20. Vector search matches topic; the cross-encoder reads question and passage together, so it ranks passages that answer the question higher. Introductions rank lower, because they mostly describe other studies.
+2. **Ingest** (`src/ingest.py`, `src/jats.py`). Reads the publisher's structured full text (JATS XML from Europe PMC) when the paper has it, so sections, tables and references come labelled; otherwise reads the PDF, strips front matter and references and labels sections from headings; otherwise uses the abstract, and the UI marks those sources "abstract only". Then it cuts 800-character chunks that never cross a section. Each chunk is embedded (`nomic-embed-text-v1.5` on FastEmbed) with its paper title and section, because "we found…" means little without them, and stored in Qdrant. Ingest is incremental: a fingerprint per paper (text source, text, chunking, embedder) means only new or changed papers are embedded and dropped papers deleted. `--rebuild` builds a new collection and switches the alias to it only when it is complete, so a failed run keeps the old index.
+3. **Retrieve** (`src/rag.py`, `src/rerank.py`). Vector search (exact, in Qdrant local mode) returns the 100 closest chunks, at most 4 per paper go on, and a cross-encoder (`ms-marco-MiniLM-L-6-v2` on FastEmbed) reranks up to 20. Vector search matches topic; the cross-encoder reads question and passage together, so it ranks passages that answer the question higher. Introductions rank lower, because they mostly describe other studies.
 4. **Answer** (`src/prompts.py`, `src/llm.py`). The top 5 passages, at most 2 per paper, go to the model with a list of allowed citation IDs. Passages carry an ID and a section but no title, so there is no header to copy. With no passage above the threshold, the model isn't called.
 5. **Verify** (`src/rag.py`). Every cited ID is checked against the retrieved papers. IDs that weren't retrieved and author-style citations are flagged, and an answer that cites none of its sources gets a warning. This checks IDs, not whether the passage supports the claim.
 
@@ -97,8 +97,10 @@ src/scope_check.py       LLM scope check: prompt, parser, cache, daily token bud
 src/manifest.py          list of judged papers, shared by curate and ingest
 src/fulltext.py          PMCID lookup (incl. Europe PMC by DOI), Europe PMC full-text XML, Unpaywall PDF links
 src/jats.py              JATS XML → labelled sections
-src/ingest.py            XML, PDF or abstract text, section labels, chunks, embeddings, Chroma
-src/rerank.py            cross-encoder
+src/ingest.py            XML, PDF or abstract text, section labels, chunks, fingerprints, incremental sync, --rebuild
+src/embed.py             embedder (FastEmbed nomic-embed-text-v1.5, task prefixes)
+src/store.py             Qdrant store: points, payloads, alias switch, errors without keys
+src/rerank.py            cross-encoder (FastEmbed)
 src/rag.py               retrieve, refuse, generate, validate citations
 src/prompts.py           prompts v1 to v5
 src/llm.py               OpenAI-compatible client
@@ -108,7 +110,7 @@ evals/run_smoke.py       smoke eval
 evals/smoke.json         questions and expected papers
 evals/archive/           saved answers from earlier runs (old auto-check; see its README)
 evals/runs/              outputs with paper passages (gitignored)
-tests/conftest.py        blanks .env settings, blocks the network
+tests/conftest.py        blanks .env settings, blocks the network, fake embedder, in-memory Qdrant
 tests/test_pipeline.py   curation, ingest, retrieval, citations
 tests/test_jats.py       JATS parsing, full-text fetch, XML-or-PDF fallback
 tests/test_corpus.py     text-source order, total target, LLM check, TNF guard, "abstract only"
@@ -118,12 +120,13 @@ tests/test_gate.py       relevance gate, audit, population tag
 tests/test_sources.py    evidence labels on sources
 tests/test_llm.py        LLM client, prompts, eval output
 tests/test_secrets.py    no key in errors, output, logs or tracked files
+tests/test_store.py      Qdrant store, incremental ingest, --rebuild, embedder prefixes, reranker scores, key safety
 tests/test_api.py        API loads no models at import; /health needs only the store
 docs/                    configuration and API reference
 .github/workflows/       CI: pytest on every push and pull request
 ```
 
-Run `pytest` (389 tests, no network; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (408 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 
@@ -137,14 +140,14 @@ Run `pytest` (389 tests, no network; CI runs them on every push and pull request
 
 ## Roadmap
 
-- Retrieval eval with more questions (recall, MRR) and exact vector search.
+- Retrieval eval with more questions (recall, MRR), incl. a rank penalty for abstract-only chunks and the smoke Q4/Q9 expectations.
 - Number check, as part of claim verification.
 - Rank penalty for second-hand passages, measured by the retrieval eval.
 - Conversation memory, then deployment.
 
 ## Acknowledgements
 
-[OpenAlex](https://openalex.org), [PubMed / NCBI E-utilities](https://www.ncbi.nlm.nih.gov/books/NBK25501/), [Ollama](https://ollama.com), [Groq](https://groq.com), [ChromaDB](https://www.trychroma.com), the authors of [cross-encoder/ms-marco-MiniLM-L-6-v2](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L-6-v2), and the authors of the papers in the library. The papers themselves are not in this repo.
+[OpenAlex](https://openalex.org), [PubMed / NCBI E-utilities](https://www.ncbi.nlm.nih.gov/books/NBK25501/), [Ollama](https://ollama.com), [Groq](https://groq.com), [Qdrant](https://qdrant.tech), [FastEmbed](https://github.com/qdrant/fastembed), the authors of [nomic-embed-text-v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5) and [cross-encoder/ms-marco-MiniLM-L-6-v2](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L-6-v2), and the authors of the papers in the library. The papers themselves are not in this repo.
 
 ## License
 

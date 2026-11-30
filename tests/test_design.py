@@ -167,9 +167,8 @@ def test_curate_saves_pubmed_fields_and_keeps_the_manifest_when_pubmed_fails(tmp
 
 
 @pytest.mark.parametrize("design, flags", [("narrative_review", [True, True, True]), ("meta_analysis", [False, False, True])])
-def test_every_chunk_of_a_narrative_review_is_secondhand(tmp_path, monkeypatch, design, flags):
-    monkeypatch.setattr(ingest, "embed", lambda texts: [[1.0, 0.5, 0.2] for _ in texts])
-    store = ingest.VectorStore(path=tmp_path)
+def test_every_chunk_of_a_narrative_review_is_secondhand(mem_store, design, flags):
+    store = mem_store()
     store.add("a_2020", ["We found gains.", "12 3.4", "Doe et al. [6] reported gains."], {"title": "T", "design": design},
               ["results", "table", "discussion"])
     assert [h["secondhand"] for h in sorted(store.query("q"), key=lambda h: h["chunk_index"])] == flags

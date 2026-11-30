@@ -1,7 +1,7 @@
-# Direct dependencies, pinned to the tested versions. CPU-only torch (CI, no GPU):
-#   pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
-ollama==0.6.2
-chromadb==1.5.9
+# Direct dependencies, pinned to the tested versions. No torch: the embedder and reranker run on ONNX (fastembed).
+qdrant-client==1.20.0
+fastembed==0.9.1
+numpy==2.5.1
 pypdf==6.14.2
 fastapi==0.139.0
 uvicorn==0.50.2
@@ -9,7 +9,5 @@ pydantic==2.13.4
 streamlit==1.59.0
 requests==2.34.2
 python-dotenv==1.2.2
-torch==2.15.0
-transformers==5.21.0
 pytest==9.2.0
 httpx==0.28.1  # FastAPI's TestClient

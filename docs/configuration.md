@@ -18,14 +18,20 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 | `LLM_SEED`         | 42                                     | Sampling seed                                   |
 | `OPENALEX_MAILTO`  | empty                                  | `.env`; contact email sent to OpenAlex and PubMed |
 | `OPENALEX_API_KEY` | empty                                  | `.env`; optional, sent as a header              |
-| `EMBED_MODEL`      | `nomic-embed-text`                     | Changing it requires re-running `ingest`        |
-| `RERANK_MODEL`     | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Any Hugging Face cross-encoder                  |
-| `DOC_PREFIX`, `QUERY_PREFIX` | `search_document: `, `search_query: ` | Expected by the embedder; changing them needs a re-ingest |
-| `EMBED_BATCH`      | 32                                     | Chunks embedded per request                     |
-| `COLLECTION`       | `sciencefit_v5`                        | Bumped when the chunk schema or embeddings change; re-ingest after  |
+| `EMBED_MODEL`      | `nomic-ai/nomic-embed-text-v1.5`       | FastEmbed (ONNX, in-process); changing it needs `ingest --rebuild` |
+| `EMBED_DIM`        | 768                                    | Vector size of `EMBED_MODEL`                    |
+| `RERANK_MODEL`     | `Xenova/ms-marco-MiniLM-L-6-v2`        | FastEmbed cross-encoder (ONNX export of `cross-encoder/ms-marco-MiniLM-L-6-v2`); returns raw logits |
+| `MODEL_CACHE_DIR`  | `.cache/fastembed/`                    | Where FastEmbed keeps the models (610 MB, gitignored); `FASTEMBED_CACHE_DIR` in `.env` moves it |
+| `DOC_PREFIX`, `QUERY_PREFIX` | `search_document: `, `search_query: ` | Expected by nomic; added by `src/embed.py` (FastEmbed doesn't); changing them needs `ingest --rebuild` |
+| `EMBED_BATCH`      | 4                                      | Chunks per ONNX batch; larger batches pad more and used more RAM and time (32: 2.4 GB) |
+| `QDRANT_DIR`       | `data/qdrant/`                         | Qdrant local mode, on disk (gitignored); one process at a time |
+| `QDRANT_URL`       | empty                                  | `.env`; a Qdrant server or Qdrant Cloud instead of local mode |
+| `QDRANT_API_KEY`   | empty                                  | `.env`; with `QDRANT_URL`, sent in a header     |
+| `CORPUS`           | `corpus_v1`                            | Bumped when the chunk schema changes            |
+| `COLLECTION`       | `corpus_v1__nomic-v1.5`                | Corpus + embedder; an alias that `ingest --rebuild` points at each new build |
 | `CHUNK_SIZE`       | 800                                    | Characters per chunk; changing it needs a re-ingest |
 | `CHUNK_OVERLAP`    | 150                                    | Preserves context across splits                 |
-| `CANDIDATE_POOL`   | 100                                    | Chunks pulled from Chroma before the per-paper cap |
+| `CANDIDATE_POOL`   | 100                                    | Chunks pulled from the vector store before the per-paper cap |
 | `CANDIDATE_PER_PAPER` | 4                                   | Max chunks per paper among reranker candidates  |
 | `CANDIDATE_K`      | 20                                     | Vector-search candidates sent to the reranker   |
 | `TOP_K`            | 5                                      | Max excerpts passed to the LLM                  |
@@ -44,7 +50,7 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 | `CURATE_ATTEMPTS_PER_NEEDED` | 3                            | Safety cap: new papers tried for text ≤ 3 × the papers still needed |
 | `CURATE_KEEP`      | `herold_2019`                          | Papers you decided to keep although the keyword gate rejects them: they skip the gate and the LLM check (not the cutoff) |
 | `CURATE_ABSTRACT_MIN_SCORE` | 0.85                        | Full text first: a new paper with only its abstract enters only at this score or above |
-| `CURATE_LLM_OVERRIDES` | 2 papers                           | LLM labels set by hand (OpenAlex ID → label + reason); the papers still pass the gate |
+| `CURATE_LLM_OVERRIDES` | 1 paper                            | LLM labels set by hand (OpenAlex ID → label + reason); the papers still pass the gate |
 | `ABSTRACTS_DIR`    | `data/abstracts/`                      | Saved abstracts of papers with no full text or PDF (gitignored) |
 | `LLM_CHECK_CACHE`  | `data/llm_check.json`                  | LLM scope labels by OpenAlex ID, tokens per day (gitignored) |
 | `CITATION_CAP`     | 50                                     | Citations/year that earns the full citation score |
@@ -52,11 +58,12 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 ## What needs a re-ingest
 
 - **No re-ingest:** LLM, prompt version, reranker, retrieval settings (`CANDIDATE_*`, `TOP_K`, `MIN_RERANK_SCORE`, `QUALITY_WEIGHT`, `INTRO_PENALTY`, `MAX_CHUNKS_PER_PAPER`). Restart the API.
-- **Re-ingest:** `EMBED_MODEL`, the prefixes, `CHUNK_SIZE`, `CHUNK_OVERLAP`, section rules, or anything that changes the manifest (included papers, scores, designs). Run `python -m src.ingest`, then restart the API.
+- **Re-ingest:** anything that changes the manifest (included papers, scores, designs), the text on disk, `CHUNK_SIZE`, `CHUNK_OVERLAP` or section rules. Stop the API, run `python -m src.ingest` (incremental: only changed papers are embedded), then start the API.
+- **Rebuild:** `EMBED_MODEL` or the prefixes. Bump `COLLECTION`'s embedder part and run `python -m src.ingest --rebuild`.
 - **Curation rules** (gate, weights, `CURATE_MIN_SCORE`): `python -m src.curate --rejudge`, then re-ingest.
 - **Full text** (new or changed XML in `data/xml/`, or a change to `src/jats.py`): `python -m src.curate --fetch-xml` if needed, then re-ingest.
 - **A bigger library** (new searches, `CURATE_TARGET_TOTAL`): `python -m src.curate`, then re-ingest.
-- **After pulling a version with a new `COLLECTION`:** the collection is empty until you re-ingest. The manifest and index are not in git.
+- **After pulling a version with a new `COLLECTION`:** the collection doesn't exist until you ingest (the first ingest builds it). The manifest and index are not in git.
 
 ## LLM and prompts
 
@@ -135,9 +142,15 @@ OpenAlex limits usage per day; a free key (openalex.org/settings/api) gives you 
 python -m src.ingest
 ```
 
-Every run rebuilds Chroma from scratch using only papers the manifest marks as included. It builds into a staging collection and swaps it in at the end, so a failed run leaves the old index working. It prints a warning listing excluded papers and any PDFs in `data/papers/` that aren't in the manifest; neither is ingested. (`--reset` is still accepted but does nothing.)
+Ingest brings the Qdrant index in line with the papers the manifest marks as included, and prints what it did: `added`, `changed` (re-embedded), `metadata` (payload only), `deleted`, `unchanged`. It prints a warning listing excluded papers and any PDFs in `data/papers/` that aren't in the manifest; neither is ingested.
 
-**XML first, then PDF, then abstract.** A paper whose manifest entry says `text_source: "xml"` is read from `data/xml/<paper_id>.xml` (`src/jats.py`); if the file is missing or doesn't parse, ingest prints a warning and uses the PDF. A paper with neither is read from `data/abstracts/<paper_id>.txt` as one `abstract` section. Every chunk stores the `text_source` actually used, and `/ask` returns it per source. The publisher's markup sets the sections: `<abstract>` → `abstract`; each top-level `<sec>` → a label from its `<title>`, with the same heading mapping as the PDF path (conclusions → `discussion`), else its `sec-type`; a titled section that matches nothing, after the introduction and with no methods or results section still to come, is a narrative-review topic section → `discussion`; untitled paragraphs before the first section, in a paper with no Introduction heading but methods or results to come → `introduction`; other untitled or unmatched sections → `unknown`. `<table-wrap>` (label, caption, cells, footnotes) and figure captions → `table`. The rest of the front matter, `<ref-list>`, `<back>`, `<supplementary-material>` and back-matter sections inside the body (Declarations, Acknowledgements, Footnotes, Supplementary material, …) are dropped. In-text citations (`<xref>`) keep their text, so the `secondhand` check below works the same way. Chunking, headers, `secondhand` and embeddings are the same for both sources. Each paper's source and section counts are printed.
+**Incremental by default.** Each chunk is a Qdrant point with a deterministic ID (paper ID + chunk index). Every point carries the paper's `fingerprint`: a hash of the text source, the embedded text (contextual header + chunk, so it covers the title and sections), `CHUNK_SIZE`/`CHUNK_OVERLAP`, the document prefix and `EMBED_MODEL`. A paper is embedded only if it is new or its fingerprint changed; if only its metadata changed (score, design, year…: a separate `meta_hash`), its payloads are rewritten without re-embedding; papers no longer included are deleted; the rest are skipped. A re-embedded paper's points are overwritten in place and only then are extra old chunks deleted, so a paper is never missing mid-run. Parsing every paper still takes a minute or so; only embedding is skipped.
+
+**`--rebuild`** embeds every paper into a new collection (`corpus_v1__nomic-v1.5__<timestamp>`) and points the `COLLECTION` alias at it only when it is complete, then deletes the old collection. A failed rebuild deletes the half-built collection; the alias still points at the working index. The first ingest (no alias yet) is a rebuild.
+
+**One process at a time.** Qdrant local mode locks `data/qdrant/`: stop the API (and anything else using the store) before ingesting, or the ingest stops with "stop the API … or run Qdrant in Docker". To ingest while the API runs, run Qdrant as a server (`docker run -p 6333:6333 -v $PWD/data/qdrant_server:/qdrant/storage qdrant/qdrant`) and set `QDRANT_URL=http://localhost:6333`; then ingest into it once with `--rebuild`.
+
+**XML first, then PDF, then abstract.** A paper whose manifest entry says `text_source: "xml"` is read from `data/xml/<paper_id>.xml` (`src/jats.py`); if the file is missing or doesn't parse, ingest prints a warning and uses the PDF. A paper with neither is read from `data/abstracts/<paper_id>.txt` as one `abstract` section. Every chunk stores the `text_source` actually used, and `/ask` returns it per source. The publisher's markup sets the sections: `<abstract>` → `abstract`; each top-level `<sec>` → a label from its `<title>`, with the same heading mapping as the PDF path (conclusions → `discussion`), else its `sec-type`; a titled section that matches nothing, after the introduction and with no methods or results section still to come, is a narrative-review topic section → `discussion`; untitled paragraphs before the first section, in a paper with no Introduction heading but methods or results to come → `introduction`; other untitled or unmatched sections → `unknown`. `<table-wrap>` (label, caption, cells, footnotes) and figure captions → `table`. The rest of the front matter, `<ref-list>`, `<back>`, `<supplementary-material>` and back-matter sections inside the body (Declarations, Acknowledgements, Footnotes, Supplementary material, …) are dropped. In-text citations (`<xref>`) keep their text, so the `secondhand` check below works the same way. Chunking, headers, `secondhand` and embeddings are the same for every source. Each paper's source and section counts are printed.
 
 **PDF path.** Before chunking, line numbers in author manuscripts are stripped (only when most lines start with a rising number, so numeric table rows survive), then front matter (repository cover pages, author lists, everything before an `Abstract` heading) and the reference list are dropped. Tables and figures that come after the references in author manuscripts are kept. If a paper has no `Abstract` heading, nothing is cut from the front.
 
@@ -153,10 +166,10 @@ Title, first author, year, journal, DOI, study design, quality score and citatio
 
 - **Section labels.** Every chunk is labelled `abstract`, `introduction`, `methods`, `results`, `discussion`, `table` or `unknown`. Introductions mostly summarise *other* studies, so they are ranked lower and the LLM is told not to present them as the cited paper's own findings.
 - **Delimited excerpts.** The LLM sees each chunk as `<excerpt id="grgic_2021" section="discussion">…</excerpt>`, with no title, journal or design inside, and is told to answer in its own words, cite with `[id]` and never reproduce the markup. The user prompt lists the allowed citation ids (the papers in the excerpts); the system prompt has no example paper ID, because the 3B model copied it into answers.
-- **Contextual headers.** Each chunk is embedded and reranked as `Paper: <title>. Section: <section>.` + the chunk, so a chunk saying "we found…" still carries its paper and section. Chroma stores the raw chunk.
-- **Two-stage retrieval.** Vector search is fast but coarse; the cross-encoder reads question and chunk together and reorders them. Rank score = logit + `QUALITY_WEIGHT` × curation score − `INTRO_PENALTY` (introduction chunks only). Before reranking, Chroma returns the 100 closest chunks and at most `CANDIDATE_PER_PAPER` per paper go on, up to `CANDIDATE_K`: the title in the contextual header makes every chunk of a title-matching paper look close, and without this cap one paper filled all 20 slots. The cross-encoder logit runs about −11 to +11, so quality breaks near-ties without overriding a clearly better match. At most `MAX_CHUNKS_PER_PAPER` chunks per paper reach the LLM, so one paper can't crowd out the rest.
+- **Contextual headers.** Each chunk is embedded and reranked as `Paper: <title>. Section: <section>.` + the chunk, so a chunk saying "we found…" still carries its paper and section. Qdrant stores the raw chunk.
+- **Two-stage retrieval.** Vector search is fast but coarse; the cross-encoder reads question and chunk together and reorders them. Rank score = logit + `QUALITY_WEIGHT` × curation score − `INTRO_PENALTY` (introduction chunks only). Before reranking, Qdrant returns the 100 closest chunks and at most `CANDIDATE_PER_PAPER` per paper go on, up to `CANDIDATE_K`: the title in the contextual header makes every chunk of a title-matching paper look close, and without this cap one paper filled all 20 slots. The cross-encoder logit runs about −11 to +11, so quality breaks near-ties without overriding a clearly better match. At most `MAX_CHUNKS_PER_PAPER` chunks per paper reach the LLM, so one paper can't crowd out the rest.
 - **Refusal.** Questions under 3 words with no fitness term ("hi", "thanks!") are refused before searching. Otherwise, if no chunk's relevance (sigmoid of the logit, 0 to 1) reaches `MIN_RERANK_SCORE`, the API refuses without calling the LLM.
-- **Chroma's search is approximate.** On the current index it misses 1 to 3 of the 100 closest chunks on some questions, so a rebuild can change retrieval slightly.
+- **Exact search.** Qdrant local mode compares the query with every chunk (no approximate index), so the 100 closest chunks are always the true 100 closest. Chroma's approximate search missed up to 29 of them. A Qdrant server builds an approximate (HNSW) index once a segment passes its indexing threshold, which this library's vectors do, so results there can differ slightly from local mode.
 
 To tune the threshold without calling the LLM:
 
@@ -168,7 +181,7 @@ It prints each candidate's raw logit, 0–1 relevance, rank score, keep/drop and
 
 ## Smoke eval
 
-`evals/smoke.json` holds nine questions with the papers each should cite (or `must_refuse`). It runs against the live index, with Ollama running:
+`evals/smoke.json` holds nine questions with the papers each should cite (or `must_refuse`). It runs against the live index (stop the API first: local Qdrant is one process at a time):
 
 ```bash
 mkdir -p evals/runs
@@ -191,8 +204,8 @@ Answers naming authors in the text: `llama3.2:3b` 6 (v1) → 2 (v2); `openai/gpt
 
 ## Tests
 
-`pytest`. Ollama, the reranker, OpenAlex and PubMed are faked, and the LLM client talks to a fake local HTTP server, so tests run offline.
+`pytest`. The embedder and reranker are faked (no model downloads), Qdrant runs in memory, OpenAlex and PubMed are faked, and the LLM client talks to a fake local HTTP server, so tests run offline.
 
 ## Stack
 
-Ollama (`llama3.2:3b`, `nomic-embed-text`), `cross-encoder/ms-marco-MiniLM-L-6-v2` via Transformers, Chroma (persistent, local, cosine), FastAPI, Streamlit, pypdf.
+FastEmbed (ONNX on CPU) for `nomic-embed-text-v1.5` and `ms-marco-MiniLM-L-6-v2`, Qdrant (`qdrant-client` local mode, cosine; or a Qdrant server), the LLM over any OpenAI-compatible API (local Ollama `llama3.2:3b` by default, Groq `gpt-oss-120b` in `.env`), FastAPI, Streamlit, pypdf. No torch, and Ollama isn't needed for embeddings.

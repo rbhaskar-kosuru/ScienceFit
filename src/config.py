@@ -12,7 +12,8 @@ PAPERS_DIR = DATA_DIR / "papers"
 XML_DIR = DATA_DIR / "xml"  # Europe PMC JATS full text, one file per included paper (src/fulltext.py)
 ABSTRACTS_DIR = DATA_DIR / "abstracts"  # <paper_id>.txt for papers with no full text or PDF (text_source "abstract")
 LLM_CHECK_CACHE = DATA_DIR / "llm_check.json"  # LLM scope labels by OpenAlex ID + tokens per day (src/scope_check.py)
-CHROMA_DIR = DATA_DIR / "chroma"
+QDRANT_DIR = DATA_DIR / "qdrant"  # Qdrant local mode (on disk); one process at a time: stop the API before ingesting
+MODEL_CACHE_DIR = Path(os.getenv("FASTEMBED_CACHE_DIR") or ROOT / ".cache" / "fastembed")  # ONNX models (gitignored)
 MANIFEST_PATH = DATA_DIR / "curation_manifest.json"
 
 # Models
@@ -31,21 +32,29 @@ LLM_MAX_RETRIES = 5        # on HTTP 429/5xx
 LLM_MAX_RETRY_WAIT = 60    # seconds; a longer Retry-After (e.g. daily quota used up) fails straight away
 LLM_TEMPERATURE = 0        # deterministic decoding so eval runs are repeatable
 LLM_SEED = 42
-EMBED_MODEL = "nomic-embed-text"
-RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+# Embedder and reranker run in-process with FastEmbed (ONNX, CPU): no Ollama, no torch.
+EMBED_MODEL = "nomic-ai/nomic-embed-text-v1.5"  # the model Ollama serves as nomic-embed-text
+EMBED_DIM = 768
+RERANK_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"  # ONNX export of cross-encoder/ms-marco-MiniLM-L-6-v2
 
 # nomic-embed-text expects task prefixes. Changing them requires a re-ingest.
 DOC_PREFIX = "search_document: "
 QUERY_PREFIX = "search_query: "
 
+# Vector store: Qdrant. Blank QDRANT_URL = local mode in QDRANT_DIR. Set QDRANT_URL (+ QDRANT_API_KEY, sent in a
+# header) in .env for a Qdrant server or Qdrant Cloud.
+QDRANT_URL = os.getenv("QDRANT_URL") or ""
+QDRANT_API_KEY = os.getenv("QDRANT_API_KEY") or ""
+CORPUS = "corpus_v1"  # bump when the chunk schema changes
+COLLECTION = f"{CORPUS}__nomic-v1.5"  # an alias: `ingest --rebuild` builds a new collection, then points this at it
+
 # Ingest
-COLLECTION = "sciencefit_v6"  # bump when the chunk schema or embedding scheme changes
 CHUNK_SIZE = 800
 CHUNK_OVERLAP = 150
-EMBED_BATCH = 32
+EMBED_BATCH = 4  # chunks per ONNX batch: on 640 chunks, 4 took 105 s and 1.1 GB peak, 32 took 204 s and 2.4 GB
 
 # Retrieval
-CANDIDATE_POOL = 100    # chunks pulled from Chroma before the per-paper cap
+CANDIDATE_POOL = 100    # chunks pulled from the vector store before the per-paper cap
 CANDIDATE_PER_PAPER = 4 # max chunks per paper among the reranker candidates: a title match can't fill the pool
 CANDIDATE_K = 20        # vector-search candidates sent to the reranker
 TOP_K = 5               # max reranked chunks passed to the LLM
@@ -126,9 +135,9 @@ CURATE_KEEP = {
 }
 CURATE_ABSTRACT_MIN_SCORE = 0.85  # full text first: a new paper with only its abstract enters only at this score or above
 # LLM scope labels set by hand (OpenAlex ID -> label + reason): these papers pass the gate; the LLM's own label is
-# kept in the manifest next to the override. Not CURATE_KEEP, which skips the gate.
+# kept in the manifest next to the override. Not CURATE_KEEP, which skips the gate. (edwards_2023, W4385254327,
+# was removed 2026-11-29 in feature/qdrant-store: a network meta-analysis of all exercise types.)
 CURATE_LLM_OVERRIDES = {
     "https://openalex.org/W4317425954": {"label": "in", "reason": "plyometrics is in CURATE_SCOPE (decided 2026-11-29)"},
-    "https://openalex.org/W4385254327": {"label": "in", "reason": "cardiometabolic outcomes of lifting are in scope (decided 2026-11-29)"},
 }
 CITATION_CAP = 50                  # citations/year that earns the full citation score (log-scaled)

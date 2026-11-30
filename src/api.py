@@ -1,14 +1,13 @@
 """FastAPI app: /ask and /health. Models load on the first /ask, not at import, so the API starts fast and
-/health never loads the reranker (torch)."""
+/health never loads the embedder or reranker. Local Qdrant allows one process: stop the API before ingesting."""
 from functools import lru_cache
 
-import ollama
 from fastapi import Depends, FastAPI
 from pydantic import BaseModel, Field
 
 from . import config
-from .ingest import VectorStore
 from .rag import RAG
+from .store import StoreError, VectorStore
 
 app = FastAPI(title="ScienceFit")
 
@@ -20,7 +19,7 @@ def get_store() -> VectorStore:
 
 @lru_cache(maxsize=1)
 def get_rag() -> RAG:
-    """Built on the first /ask (loads the reranker), then reused. Tests swap it with app.dependency_overrides."""
+    """Built on the first /ask, then reused. Tests swap it with app.dependency_overrides."""
     return RAG(store=get_store())
 
 
@@ -32,18 +31,19 @@ class Query(BaseModel):
 @app.get("/health")
 def health(store: VectorStore = Depends(get_store)) -> dict:
     try:
-        ollama.list()
-        ollama_up = True
-    except Exception:  # connection errors vary by ollama client version
-        ollama_up = False
-    chunks = store.count()
-    return {
-        "status": "ok" if ollama_up and chunks else "degraded",
-        "ollama": ollama_up,
+        chunks, error = store.count(), None
+    except StoreError as e:  # already redacted: names the service and what failed
+        chunks, error = 0, str(e)
+    body = {
+        "status": "ok" if chunks else "degraded",
+        "store": "qdrant (server)" if config.QDRANT_URL else "qdrant (local)",
+        "collection": store.name,
         "chunks": chunks,
-        "llm": config.LLM_MODEL,
+        "embedder": config.EMBED_MODEL,
         "reranker": config.RERANK_MODEL,
+        "llm": config.LLM_MODEL,
     }
+    return {**body, "error": error} if error else body
 
 
 @app.post("/ask")

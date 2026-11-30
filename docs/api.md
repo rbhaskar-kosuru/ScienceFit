@@ -1,8 +1,8 @@
 # API
 
-Start it with `uvicorn src.api:app` (add `--reload` while developing). Restart it after a re-ingest: the index is swapped, and a running API keeps a handle to the old one and returns 500.
+Start it with `uvicorn src.api:app` (add `--reload` while developing). Stop it before ingesting: Qdrant local mode (`data/qdrant/`) allows one process at a time, so an ingest started while the API runs stops with an error. Start it again afterwards. With a Qdrant server (`QDRANT_URL`), the API can keep running.
 
-The API starts without loading models. The reranker (torch) loads on the first `/ask`, so that request is slower (and downloads the model the first time); later requests reuse it.
+The API starts without loading models. The embedder and reranker (FastEmbed, ONNX) load on the first `/ask`, so that request is slower (and downloads 610 MB of models the first time); later requests reuse them.
 
 ## GET /health
 
@@ -11,10 +11,11 @@ curl http://localhost:8000/health
 ```
 
 ```json
-{"status": "ok", "ollama": true, "chunks": 6160, "llm": "llama3.2:3b", "reranker": "cross-encoder/ms-marco-MiniLM-L-6-v2"}
+{"status": "ok", "store": "qdrant (local)", "collection": "corpus_v1__nomic-v1.5", "chunks": 6160,
+ "embedder": "nomic-ai/nomic-embed-text-v1.5", "reranker": "Xenova/ms-marco-MiniLM-L-6-v2", "llm": "llama3.2:3b"}
 ```
 
-`status` is `ok` when Ollama answers and the index isn't empty, else `degraded`. Ollama is needed for embeddings even with a hosted LLM. The hosted LLM itself is not checked, and `/health` never loads the reranker: it only counts the index and asks Ollama.
+`status` is `ok` when the index isn't empty, else `degraded`; if the store can't be read, `chunks` is 0 and `error` says what failed (never the key). The LLM is not checked, and `/health` loads no model: it only counts the index. Ollama isn't needed for embeddings.
 
 ## POST /ask
 
