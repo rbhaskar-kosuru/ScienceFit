@@ -1,0 +1,25 @@
+# Secrets: .env must never enter the image (the API gets it from compose's env_file at run time).
+.env
+.env.*
+!.env.example
+
+# Local state, paper text and models (models are downloaded at build time into /opt/models)
+data/
+.cache/
+evals/runs/
+corpus/
+
+# Tooling, VCS, editor, handoff
+.venv/
+venv/
+.git/
+.github/
+.idea/
+.vscode/
+.claude/
+CLAUDE.md
+handoff/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store

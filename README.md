@@ -61,6 +61,16 @@ LLM_PROMPT_VERSION=v2     # gpt-oss-120b's best prompt; the default, v1, is the 
 
 The question and the retrieved passages are then sent to that provider. Embeddings and reranking stay local.
 
+### Run with Docker
+
+```bash
+docker compose up -d --build                     # API + Qdrant server; both models are baked into the image
+python -m src.migrate --to http://localhost:6333 # once: copy data/qdrant/ into the server (venv, API stopped)
+curl localhost:8000/health                       # then POST /ask as usual
+```
+
+The API reads `.env` at run time (never baked in) and always uses the compose Qdrant. A localhost `LLM_BASE_URL` (Ollama) isn't reachable from the container. Native arm64 only for now. Details: [docs/configuration.md](docs/configuration.md#docker).
+
 All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/api.md](docs/api.md).
 
 ## How it works
@@ -106,6 +116,9 @@ src/prompts.py           prompts v1 to v5
 src/llm.py               OpenAI-compatible client
 src/redact.py            strips API keys from error text
 src/api.py               FastAPI: /ask, /health
+src/migrate.py           copy the local Qdrant index into a Qdrant server (no re-embedding)
+Dockerfile               API image, models baked in
+docker-compose.yml       API + Qdrant server
 corpus/v1/               frozen corpus v1: manifest snapshot (metadata only) and how to rebuild it
 evals/run_smoke.py       smoke eval
 evals/smoke.json         questions and expected papers
@@ -124,11 +137,12 @@ tests/test_secrets.py    no key in errors, output, logs or tracked files
 tests/test_store.py      Qdrant store, incremental ingest, --rebuild, embedder prefixes, reranker scores, key safety
 tests/test_api.py        API loads no models at import; /health needs only the store
 tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only
+tests/test_docker.py     compose/Dockerfile/.dockerignore checks, migration on in-memory collections
 docs/                    configuration and API reference
 .github/workflows/       CI: pytest on every push and pull request
 ```
 
-Run `pytest` (419 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (430 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 
