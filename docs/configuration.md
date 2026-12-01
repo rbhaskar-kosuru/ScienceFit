@@ -22,11 +22,11 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 | `EMBED_MODEL`      | `nomic-ai/nomic-embed-text-v1.5`       | FastEmbed (ONNX, in-process); changing it needs `ingest --rebuild` |
 | `EMBED_DIM`        | 768                                    | Vector size of `EMBED_MODEL`                    |
 | `RERANK_MODEL`     | `Xenova/ms-marco-MiniLM-L-6-v2`        | FastEmbed cross-encoder (ONNX export of `cross-encoder/ms-marco-MiniLM-L-6-v2`); returns raw logits |
-| `MODEL_CACHE_DIR`  | `.cache/fastembed/`                    | Where FastEmbed keeps the models (610 MB, gitignored); `FASTEMBED_CACHE_DIR` in `.env` moves it |
+| `MODEL_CACHE_DIR`  | `.cache/fastembed/`                    | Where FastEmbed keeps the models (610 MB, gitignored); `FASTEMBED_CACHE_DIR` in `.env` moves it; `/opt/models` in the Docker image |
 | `DOC_PREFIX`, `QUERY_PREFIX` | `search_document: `, `search_query: ` | Expected by nomic; added by `src/embed.py` (FastEmbed doesn't); changing them needs `ingest --rebuild` |
 | `EMBED_BATCH`      | 4                                      | Chunks per ONNX batch; larger batches pad more and used more RAM and time (32: 2.4 GB) |
 | `QDRANT_DIR`       | `data/qdrant/`                         | Qdrant local mode, on disk (gitignored); one process at a time |
-| `QDRANT_URL`       | empty                                  | `.env`; a Qdrant server or Qdrant Cloud instead of local mode |
+| `QDRANT_URL`       | empty                                  | `.env`; a Qdrant server or Qdrant Cloud instead of local mode; `docker-compose.yml` sets `http://qdrant:6333` |
 | `QDRANT_API_KEY`   | empty                                  | `.env`; with `QDRANT_URL`, sent in a header     |
 | `CORPUS`           | `corpus_v1`                            | Bumped when the chunk schema changes; corpus v1 is frozen in `corpus/v1/` |
 | `COLLECTION`       | `corpus_v1__nomic-v1.5`                | Corpus + embedder; an alias that `ingest --rebuild` points at each new build |
@@ -151,7 +151,7 @@ Ingest brings the Qdrant index in line with the papers the manifest marks as inc
 
 **`--rebuild`** embeds every paper into a new collection (`corpus_v1__nomic-v1.5__<timestamp>`) and points the `COLLECTION` alias at it only when it is complete, then deletes the old collection. A failed rebuild deletes the half-built collection; the alias still points at the working index. The first ingest (no alias yet) is a rebuild.
 
-**One process at a time.** Qdrant local mode locks `data/qdrant/`: stop the API (and anything else using the store) before ingesting, or the ingest stops with "stop the API … or run Qdrant in Docker". To ingest while the API runs, run Qdrant as a server (`docker run -p 6333:6333 -v $PWD/data/qdrant_server:/qdrant/storage qdrant/qdrant`) and set `QDRANT_URL=http://localhost:6333`; then ingest into it once with `--rebuild`.
+**One process at a time.** Qdrant local mode locks `data/qdrant/`: stop the API (and anything else using the store) before ingesting, or the ingest stops with "stop the API … or run Qdrant in Docker". To ingest while the API runs, run Qdrant as a server (`docker compose up -d qdrant`) and set `QDRANT_URL=http://localhost:6333`; then copy the index in once with `python -m src.migrate` (see Docker) or ingest into it with `--rebuild`.
 
 **XML first, then PDF, then abstract.** A paper whose manifest entry says `text_source: "xml"` is read from `data/xml/<paper_id>.xml` (`src/jats.py`); if the file is missing or doesn't parse, ingest prints a warning and uses the PDF. A paper with neither is read from `data/abstracts/<paper_id>.txt` as one `abstract` section. Every chunk stores the `text_source` actually used, and `/ask` returns it per source. The publisher's markup sets the sections: `<abstract>` → `abstract`; each top-level `<sec>` → a label from its `<title>`, with the same heading mapping as the PDF path (conclusions → `discussion`), else its `sec-type`; a titled section that matches nothing, after the introduction and with no methods or results section still to come, is a narrative-review topic section → `discussion`; untitled paragraphs before the first section, in a paper with no Introduction heading but methods or results to come → `introduction`; other untitled or unmatched sections → `unknown`. `<table-wrap>` (label, caption, cells, footnotes) and figure captions → `table`. The rest of the front matter, `<ref-list>`, `<back>`, `<supplementary-material>` and back-matter sections inside the body (Declarations, Acknowledgements, Footnotes, Supplementary material, …) are dropped. In-text citations (`<xref>`) keep their text, so the `secondhand` check below works the same way. Chunking, headers, `secondhand` and embeddings are the same for every source. Each paper's source and section counts are printed.
 
@@ -204,6 +204,21 @@ Auto-check results, 9 questions, identical retrieval (index before the section-l
 | `openai/gpt-oss-120b` | 9/9 (4/9 before `【id】` was normalised; same answers re-checked) | 9/9, both of 2 runs |
 
 Answers naming authors in the text: `llama3.2:3b` 6 (v1) → 2 (v2); `openai/gpt-oss-120b` 1 (v1) → 0 (v2, both runs). Hosted runs vary: 3 of 7 generated answers differed between two v2 runs. v2's rules were written from failures on these same questions.
+
+## Docker
+
+```bash
+docker compose up -d --build                      # qdrant (qdrant/qdrant:v1.20.0) + api (this repo's Dockerfile)
+python -m src.migrate --to http://localhost:6333  # first run only, from the venv
+docker compose down                               # keeps the qdrant_storage volume
+```
+
+- **Image.** `python:3.13.x-slim` (CI's Python), `requirements.txt` as is (Streamlit and pytest included for now), non-root user, `uvicorn` on port 8000, `HEALTHCHECK` on `/health` with Python (slim has no curl). Both FastEmbed models are downloaded at build time into `/opt/models` (`FASTEMBED_CACHE_DIR`) and `HF_HUB_OFFLINE=1` is set, so a container never downloads a model: a missing one fails instead. Native build only (arm64 on Apple silicon); `--platform linux/amd64` comes with the deploy PR.
+- **What stays out.** `.dockerignore` excludes `.env` (keeps `.env.example`), `data/` (paper text and the local index), `.cache/`, `evals/runs/`, `handoff/`, `.git`, `.venv`. Keys never enter the image or the compose file.
+- **Settings.** The `api` service reads `.env` at run time (`env_file`, optional). Compose sets `QDRANT_URL=http://qdrant:6333` and a blank `QDRANT_API_KEY`, overriding `.env`, so the container always uses the compose Qdrant and never sends a cloud key to it. Outside Docker, blank `QDRANT_URL` still means local mode in `data/qdrant/` (dev and CI). A localhost `LLM_BASE_URL` (Ollama) points at the container itself: use a hosted LLM, or `http://host.docker.internal:11434/v1` on Docker Desktop.
+- **Ports.** Both are published on `127.0.0.1` only: 8000 (API) and 6333 (Qdrant, for the migration and checks).
+- **Migration.** `python -m src.migrate --to <url>` copies the collection behind `COLLECTION` from `data/qdrant/` (read only) into the server: every point with its vector and payload, the same vector config (768, cosine), the `paper` and `chunk_index` payload indexes and the `COLLECTION` alias. No re-embedding. Stop the API first (local mode is one process at a time). Re-running is safe: points are upserted by ID, points the source no longer has are deleted, the alias is re-pointed. It then checks equal counts, the alias, and 50 sampled points (payload equal; vectors equal after normalising: a server stores cosine vectors normalised, local mode as written). The `.env` `QDRANT_API_KEY` is sent only when `--to` is `QDRANT_URL`. After a local re-ingest, run it again.
+- **Search.** The server builds an approximate (HNSW) index, so results can differ slightly from local mode's exact search (see Retrieval).
 
 ## Tests
 
