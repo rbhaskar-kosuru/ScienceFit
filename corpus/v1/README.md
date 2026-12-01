@@ -1,0 +1,23 @@
+# Corpus v1 (frozen 2026-11-30)
+
+The library every eval number from now on is measured on. `manifest.json` lists all 137 judged papers (100 included, 37 excluded with their reason), **metadata only**: no abstract, XML or PDF text. The papers themselves are not in this repo.
+
+| | |
+|---|---|
+| Papers | 100 included: 60 XML (Europe PMC), 12 PDF, 28 abstract only; 79 open access |
+| Designs | 63 meta-analysis, 18 systematic review, 12 RCT, 5 narrative review, 2 position stand |
+| Chunks | 6,227 |
+| Embedder | `nomic-ai/nomic-embed-text-v1.5` (FastEmbed ONNX, 768 dims) |
+| Chunking | `CHUNK_SIZE` 800, `CHUNK_OVERLAP` 150 characters, split by section |
+| Collection | alias `corpus_v1__nomic-v1.5` (local Qdrant, `data/qdrant/`) |
+
+**Rebuild.** Curate is not needed (search results drift). With the cached text in `data/xml/`, `data/papers/` and `data/abstracts/`:
+
+```
+cp corpus/v1/manifest.json data/curation_manifest.json
+python -m src.ingest --rebuild
+```
+
+Citation counts and scores in the snapshot are as of 2026-11-30; they are payload metadata only and don't change the chunks or embeddings.
+
+**Later growth** (new papers, scope v3, another embedder or chunking) becomes corpus v2, with its own snapshot and its own eval numbers. v1 is not edited.

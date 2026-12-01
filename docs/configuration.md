@@ -18,6 +18,7 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 | `LLM_SEED`         | 42                                     | Sampling seed                                   |
 | `OPENALEX_MAILTO`  | empty                                  | `.env`; contact email sent to OpenAlex and PubMed |
 | `OPENALEX_API_KEY` | empty                                  | `.env`; optional, sent as a header              |
+| `OPENALEX_MAX_WAIT` | 120                                   | Seconds; a longer OpenAlex `Retry-After` stops curate at once |
 | `EMBED_MODEL`      | `nomic-ai/nomic-embed-text-v1.5`       | FastEmbed (ONNX, in-process); changing it needs `ingest --rebuild` |
 | `EMBED_DIM`        | 768                                    | Vector size of `EMBED_MODEL`                    |
 | `RERANK_MODEL`     | `Xenova/ms-marco-MiniLM-L-6-v2`        | FastEmbed cross-encoder (ONNX export of `cross-encoder/ms-marco-MiniLM-L-6-v2`); returns raw logits |
@@ -27,7 +28,7 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 | `QDRANT_DIR`       | `data/qdrant/`                         | Qdrant local mode, on disk (gitignored); one process at a time |
 | `QDRANT_URL`       | empty                                  | `.env`; a Qdrant server or Qdrant Cloud instead of local mode |
 | `QDRANT_API_KEY`   | empty                                  | `.env`; with `QDRANT_URL`, sent in a header     |
-| `CORPUS`           | `corpus_v1`                            | Bumped when the chunk schema changes            |
+| `CORPUS`           | `corpus_v1`                            | Bumped when the chunk schema changes; corpus v1 is frozen in `corpus/v1/` |
 | `COLLECTION`       | `corpus_v1__nomic-v1.5`                | Corpus + embedder; an alias that `ingest --rebuild` points at each new build |
 | `CHUNK_SIZE`       | 800                                    | Characters per chunk; changing it needs a re-ingest |
 | `CHUNK_OVERLAP`    | 150                                    | Preserves context across splits                 |
@@ -122,6 +123,8 @@ Every run judges **all** papers together: the new candidates plus every paper al
 
 PDFs are saved as `data/papers/<paper_id>.pdf` with readable IDs like `schoenfeld_2017`, and are never deleted. `data/curation_manifest.json` lists every judged paper with `"included": true|false`, the gate decision (`gate_pass`, `gate_include`, `gate_exclude`), a keyword `population` tag (`youth`, `adult`, `older`, `mixed` or `unknown`; metadata only, not used in retrieval or sent to Chroma) and, when excluded, a `"reason"` (`failed relevance gate`, `score 0.612 below 0.65`, `LLM check: out (…)`, `library target of 100 reached`, `no text (…)`, `not found in OpenAlex`, …). Papers keep their IDs across runs. The manifest is only replaced when a run finishes; if anything fails, the previous one is kept and the command exits with an error.
 
+**Corpus v1.** The library as of 2026-11-30 is frozen in `corpus/v1/`: `manifest.json` is a metadata-only snapshot of the manifest (`python -m src.manifest corpus/v1`; only the fields in `manifest.SNAPSHOT_FIELDS`, no paper text) and its README gives the counts and the rebuild steps (copy the snapshot to `data/curation_manifest.json`, then `python -m src.ingest --rebuild`; no curate needed). Eval numbers name the corpus they were measured on; a larger library becomes corpus v2.
+
 **Where the text comes from.** Each paper gets the best text available, in this order (`TextFinder` in `src/curate.py`):
 
 1. **Europe PMC JATS XML.** A PubMed Central ID from OpenAlex's `ids.pmcid`, else the NCBI ID converter (by PMID, then DOI), else Europe PMC's own search by DOI; then `/<PMCID>/fullTextXML`. Kept only if it parses and has a real `<body>` (at least 1,000 characters; some records are abstract-only). Saved as `data/xml/<paper_id>.xml`.
@@ -134,7 +137,7 @@ A paper with none of the three is excluded (`no text (XML: …; PDF: …; abstra
 
 `--fetch-xml` does step 1 only for the current library: it reads PMCIDs from OpenAlex, fetches and saves the XML and updates `pmcid`, `text_source` and `xml_note`. No search, no re-scoring, no PDF downloads, and included flags are unchanged.
 
-OpenAlex limits usage per day; a free key (openalex.org/settings/api) gives you your own allowance. A default run makes 29 searches plus one lookup per 50 manifest papers, and calls PubMed for papers whose types aren't cached.
+OpenAlex limits usage per day; a free key (openalex.org/settings/api) gives you your own allowance. A default run makes 29 searches plus one lookup per 50 manifest papers, and calls PubMed for papers whose types aren't cached. Each search prints a progress line (`search 7/29: 87 candidates`). On HTTP 429 or 5xx, curate waits the `Retry-After` seconds (or 1, 2, 4, 8 s without one) and tries again, up to 4 times; a `Retry-After` above `OPENALEX_MAX_WAIT` (120 s, usually a spent daily budget) or a 429 on the last try stops the run at once with "OpenAlex rate limit; check OPENALEX_API_KEY or retry later". The previous manifest is kept. Errors name the service and status only.
 
 ## Ingest
 

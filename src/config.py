@@ -73,6 +73,7 @@ FITNESS_TERMS = {
 # Curation
 OPENALEX_MAILTO = os.getenv("OPENALEX_MAILTO", "")
 OPENALEX_API_KEY = os.getenv("OPENALEX_API_KEY", "")  # free key at openalex.org/settings/api; without it the IP shares $0.10/day
+OPENALEX_MAX_WAIT = 120  # seconds: a longer Retry-After (daily budget spent) stops curate instead of waiting it out
 # What the library is for. One definition shared by the relevance gate (src/curate.py), the gate labeller
 # (evals/gate_label.py) and docs/configuration.md.
 CURATE_SCOPE = (
