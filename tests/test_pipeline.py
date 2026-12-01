@@ -581,3 +581,48 @@ def test_ask_response_carries_no_citations_flag():
     assert ask("Yes [a\\_2020].")["no_citations"] is False  # escaped id still counts
     assert ask("unused", logit=-10.0)["no_citations"] is False  # refused: nothing relevant
     assert ask("unused", question="hi")["no_citations"] is False  # refused: off-topic
+
+
+# --- OpenAlex rate limits ---
+
+def rate_limited(retry_after, then=None):
+    replies = [FakeResponse(status=429)]
+    replies[0].headers = {"Retry-After": retry_after} if retry_after is not None else {}
+    if then is not None:
+        replies.append(FakeResponse({"results": then}))
+    return lambda url, params: replies.pop(0) if len(replies) > 1 else replies[0]
+
+
+def test_openalex_waits_a_short_retry_after_then_continues():
+    waits = []
+    client = curate.OpenAlexClient(mailto="", api_key="", session=FakeSession(rate_limited("5", [raw_work("d")])),
+                                   sleep=waits.append)
+    assert len(client.search("q")) == 1 and waits == [5.0]
+
+
+@pytest.mark.parametrize("retry_after", ["86400", "121", "Wed, 21 Oct 2026 07:28:00 GMT"])
+def test_openalex_stops_on_a_long_retry_after_without_waiting(retry_after):
+    waits = []
+    client = curate.OpenAlexClient(mailto="", api_key="secret-openalex-key", max_wait=120,
+                                   session=FakeSession(rate_limited(retry_after)), sleep=waits.append)
+    with pytest.raises(RuntimeError) as e:
+        client.search("q")
+    assert waits == []
+    msg = str(e.value)
+    assert "OpenAlex rate limit; check OPENALEX_API_KEY or retry later" in msg and "HTTP 429" in msg
+    assert "secret-openalex-key" not in msg and "http" not in msg.replace("HTTP", "")
+
+
+def test_openalex_stops_with_the_rate_limit_message_when_retries_run_out():
+    waits = []
+    client = curate.OpenAlexClient(mailto="", api_key="", session=FakeSession(rate_limited("1")), sleep=waits.append)
+    with pytest.raises(RuntimeError, match="OpenAlex rate limit; check OPENALEX_API_KEY or retry later"):
+        client.search("q")
+    assert waits == [1.0] * 4
+
+
+def test_search_many_prints_progress_per_search(capsys):
+    session = FakeSession(lambda url, params: FakeResponse({"results": [raw_work(params["search"] + str(i))
+                                                                        for i in range(len(params["search"]))]}))
+    curate.OpenAlexClient(mailto="", api_key="", session=session, sleep=lambda s: None).search_many(["a", "bbb"], total=10)
+    assert capsys.readouterr().out.splitlines() == ["search 1/2: 1 candidates", "search 2/2: 3 candidates"]

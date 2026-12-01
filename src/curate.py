@@ -23,6 +23,7 @@ from .redact import redact
 
 OPENALEX = "https://api.openalex.org/works"
 EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
+RATE_LIMIT_HINT = "OpenAlex rate limit; check OPENALEX_API_KEY or retry later"
 HEADERS = {"User-Agent": "ScienceFit/0.2 (research RAG)"}
 FIELDS = ("id,doi,ids,title,publication_year,cited_by_count,authorships,primary_location,"
           "open_access,best_oa_location,locations,is_retracted,abstract_inverted_index")
@@ -238,11 +239,12 @@ class Paper:
 
 class OpenAlexClient:
     def __init__(self, mailto: str = config.OPENALEX_MAILTO, api_key: str = config.OPENALEX_API_KEY,
-                 session: requests.Session | None = None):
+                 session: requests.Session | None = None, max_wait: float = config.OPENALEX_MAX_WAIT, sleep=None):
         self.session = session or requests.Session()
         self.session.headers.update(HEADERS)
         self.mailto = mailto
         self._api_key = api_key
+        self.max_wait, self._sleep = max_wait, sleep or (lambda seconds: time.sleep(seconds))  # patchable in tests
 
     def search(self, query: str, n: int = 200, from_year: int = config.CURATE_FROM_YEAR) -> list[dict]:
         results, per_page = [], min(n, 200)
@@ -257,14 +259,18 @@ class OpenAlexClient:
             results.extend(batch)
             if len(batch) < per_page:
                 break  # ran out of matches
-            time.sleep(0.2)
+            self._sleep(0.2)
         return results[:n]
 
     def search_many(self, queries: list[str], total: int) -> list[dict]:
         """Split `total` evenly across queries. Each result is tagged with its query ("_query"); overlap between
         queries is removed later by dedupe(), which keeps every query that found a paper."""
-        per_query = math.ceil(total / len(queries))
-        return [{**raw, "_query": q} for q in queries for raw in self.search(q, n=per_query)]
+        per_query, results = math.ceil(total / len(queries)), []
+        for i, q in enumerate(queries, 1):
+            found = self.search(q, n=per_query)
+            print(f"search {i}/{len(queries)}: {len(found)} candidates", flush=True)
+            results.extend({**raw, "_query": q} for raw in found)
+        return results
 
     def fetch_known(self, records: list[dict], batch: int = 50) -> list[dict]:
         """Re-fetch manifest papers by DOI (OpenAlex ID if no DOI) so citations are current. No OA/type/year filter."""
@@ -289,7 +295,10 @@ class OpenAlexClient:
             except (requests.RequestException, ValueError) as e:  # ValueError: a key that can't be a header
                 raise RuntimeError(f"OpenAlex request failed: {type(e).__name__}") from None
             if r.status_code == 429 or r.status_code >= 500:
-                time.sleep(float(r.headers.get("Retry-After") or 2 ** attempt))
+                wait = self._retry_after(r.headers.get("Retry-After"), 2 ** attempt)
+                if wait > self.max_wait:
+                    raise RuntimeError(f"OpenAlex request failed: HTTP {r.status_code}; {RATE_LIMIT_HINT}")
+                self._sleep(wait)
                 continue
             if r.status_code != 200:
                 break
@@ -297,8 +306,20 @@ class OpenAlexClient:
                 return r.json()
             except ValueError:
                 raise RuntimeError("OpenAlex request failed: response is not JSON") from None
+        if r.status_code == 429:
+            raise RuntimeError(f"OpenAlex request failed: HTTP 429; {RATE_LIMIT_HINT}")
         hint = " (check OPENALEX_API_KEY)" if r.status_code in (401, 403) else ""
         raise RuntimeError(f"OpenAlex request failed: HTTP {r.status_code}{hint}")
+
+    @staticmethod
+    def _retry_after(value, default: float) -> float:
+        """Seconds to wait: Retry-After in seconds, else `default` (an HTTP date or junk counts as too long)."""
+        if value is None or value == "":
+            return default
+        try:
+            return max(0.0, float(value))
+        except ValueError:
+            return math.inf
 
 
 class PubMedClient:

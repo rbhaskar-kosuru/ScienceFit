@@ -2,13 +2,13 @@
 
 [![tests](https://github.com/rbhaskar-kosuru/ScienceFit/actions/workflows/tests.yml/badge.svg)](https://github.com/rbhaskar-kosuru/ScienceFit/actions/workflows/tests.yml)
 
-ScienceFit is a RAG chatbot I built to answer resistance-training questions from a curated library of peer-reviewed papers. The model sees only retrieved passages, is told to cite every claim with a paper ID, and each ID is checked against what was retrieved. If no passage clears a relevance threshold, it refuses without calling the model. The library is 100 papers (6,160 chunks): 59 read from publisher XML, 12 from PDF and 29 from the abstract only (79 of the 100 are open access). Full text comes first: a paper with only its abstract gets in only if it is a landmark paper, scoring 0.85 or more. On a 7-question smoke test with `gpt-oss-120b`, an LLM grader (Claude) rated the answers 3 good, 4 ok and 0 bad, and I checked all 7 grades and agreed. Those grades are from the earlier 23-paper library. That is a smoke test, not a benchmark. Retrieval runs in-process on CPU (FastEmbed ONNX models and Qdrant, no GPU, no torch). It runs on an 8 GB MacBook Pro (M3) with a local 3B model, and any OpenAI-compatible model works through 3 `.env` settings.
+ScienceFit is a RAG chatbot I built to answer resistance-training questions from a curated library of peer-reviewed papers. The model sees only retrieved passages, is told to cite every claim with a paper ID, and each ID is checked against what was retrieved. If no passage clears a relevance threshold, it refuses without calling the model. The library is 100 papers (6,227 chunks; corpus v1, frozen in [`corpus/v1/`](corpus/v1/README.md)): 60 read from publisher XML, 12 from PDF and 28 from the abstract only (79 of the 100 are open access). Full text comes first: a paper with only its abstract gets in only if it is a landmark paper, scoring 0.85 or more. On a 7-question smoke test with `gpt-oss-120b`, an LLM grader (Claude) rated the answers 3 good, 4 ok and 0 bad, and I checked all 7 grades and agreed. Those grades are from the earlier 23-paper library. That is a smoke test, not a benchmark. Retrieval runs in-process on CPU (FastEmbed ONNX models and Qdrant, no GPU, no torch). It runs on an 8 GB MacBook Pro (M3) with a local 3B model, and any OpenAI-compatible model works through 3 `.env` settings.
 
 ```mermaid
 flowchart TB
     subgraph offline["Offline: build the library"]
         direction LR
-        A["Curate<br/>OpenAlex + PubMed + LLM check<br/>XML, PDF or abstract"] --> B["Ingest<br/>sections, chunks<br/>changed papers only"] --> C[("Qdrant<br/>6,160 chunks")]
+        A["Curate<br/>OpenAlex + PubMed + LLM check<br/>XML, PDF or abstract"] --> B["Ingest<br/>sections, chunks<br/>changed papers only"] --> C[("Qdrant<br/>6,227 chunks")]
     end
     subgraph online["Online: answer a question"]
         direction LR
@@ -94,7 +94,7 @@ app.py                   Streamlit UI
 src/config.py            settings and their defaults
 src/curate.py            OpenAlex search, relevance gate, study design, scoring, text sources (XML, PDF, abstract)
 src/scope_check.py       LLM scope check: prompt, parser, cache, daily token budget
-src/manifest.py          list of judged papers, shared by curate and ingest
+src/manifest.py          list of judged papers, shared by curate and ingest; metadata-only snapshots
 src/fulltext.py          PMCID lookup (incl. Europe PMC by DOI), Europe PMC full-text XML, Unpaywall PDF links
 src/jats.py              JATS XML → labelled sections
 src/ingest.py            XML, PDF or abstract text, section labels, chunks, fingerprints, incremental sync, --rebuild
@@ -106,6 +106,7 @@ src/prompts.py           prompts v1 to v5
 src/llm.py               OpenAI-compatible client
 src/redact.py            strips API keys from error text
 src/api.py               FastAPI: /ask, /health
+corpus/v1/               frozen corpus v1: manifest snapshot (metadata only) and how to rebuild it
 evals/run_smoke.py       smoke eval
 evals/smoke.json         questions and expected papers
 evals/archive/           saved answers from earlier runs (old auto-check; see its README)
@@ -122,16 +123,17 @@ tests/test_llm.py        LLM client, prompts, eval output
 tests/test_secrets.py    no key in errors, output, logs or tracked files
 tests/test_store.py      Qdrant store, incremental ingest, --rebuild, embedder prefixes, reranker scores, key safety
 tests/test_api.py        API loads no models at import; /health needs only the store
+tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only
 docs/                    configuration and API reference
 .github/workflows/       CI: pytest on every push and pull request
 ```
 
-Run `pytest` (410 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (419 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 
 - A narrative review's summary of other studies can still be presented as its own finding; the UI labels narrative reviews, position stands and second-hand passages, but the answer text doesn't.
-- The library is 100 papers. 29 landmark papers are abstract only (no open full text); the UI marks them "abstract only". Abstracts are dense summaries and still rank high in retrieval for some questions. Four of the 29 search topics (bands/bodyweight, bulking, recomposition, functional training) have no paper yet. Not medical advice.
+- The library is 100 papers (corpus v1). 28 landmark papers are abstract only (no open full text); the UI marks them "abstract only". Abstracts are dense summaries and still rank high in retrieval for some questions. Four of the 29 search topics (bands/bodyweight, bulking, recomposition, functional training) have no paper yet. Not medical advice.
 - The hosted model runs on a free tier with rate limits, and repeated runs differ even at temperature 0 with a seed.
 - Citation checks verify IDs, not claims. Claim verification is planned.
 - Models sometimes combine numbers from a passage into one it doesn't state.

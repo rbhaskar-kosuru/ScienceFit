@@ -24,9 +24,37 @@ def save(records: list[dict], path: Path = config.MANIFEST_PATH) -> None:
     os.replace(tmp, path)
 
 
+# Fields a corpus snapshot keeps: metadata only. Anything else (an abstract, XML or PDF text, a future field) is
+# dropped, so a snapshot can never carry paper text. gate_include/gate_exclude are the gate's own keyword hits.
+SNAPSHOT_FIELDS = (
+    "paper_id", "included", "reason", "score", "openalex_id", "doi", "pmid", "pmcid", "title", "first_author", "year",
+    "journal", "citations", "citations_per_year", "design", "design_source", "pubtypes", "population", "is_oa",
+    "retracted", "text_source", "pdf_url", "pdf_file", "pdf_note", "xml_note", "title_only", "found_by", "gate_pass",
+    "gate_include", "gate_exclude", "llm_label", "llm_population", "llm_reason", "llm_override", "keep_note", "recheck",
+)
+
+
+def snapshot(records: list[dict]) -> list[dict]:
+    """Every judged record, metadata fields only, in manifest order."""
+    return [{k: r[k] for k in SNAPSHOT_FIELDS if k in r} for r in records]
+
+
+def freeze(out_dir: Path, path: Path = config.MANIFEST_PATH) -> Path:
+    """Write `out_dir`/manifest.json: a metadata-only snapshot of the manifest (a frozen corpus version)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / "manifest.json"
+    out.write_text(json.dumps(snapshot(load(path)), indent=2, ensure_ascii=False) + "\n")
+    return out
+
+
 def included(records: list[dict]) -> list[dict]:
     return [r for r in records if r.get("included")]
 
 
 def excluded(records: list[dict]) -> list[dict]:
     return [r for r in records if not r.get("included")]
+
+
+if __name__ == "__main__":  # python -m src.manifest corpus/v1
+    import sys
+    print(freeze(Path(sys.argv[1])))
