@@ -1,0 +1,10 @@
+{"id": "R1", "question": "Low repetitions or high repetitions: which are better for muscle hypertrophy?", "gold": ["carvalho_2022", "currier_2023", "lopez_2020", "plotkin_2022", "schoenfeld_2017", "csapo_2015"], "no_gold": false, "split": "real"}
+{"id": "R2", "question": "In a cutting phase, what is the ideal number of sets to do for muscle retention?", "gold": ["currier_2023", "murphy_2021", "pelland_2025", "sardeli_2018", "bazvalle_2022", "carvalho_2022", "currier_2026"], "no_gold": false, "split": "real"}
+{"id": "R3", "question": "Does strength training help in losing body fat in a cutting phase?", "gold": ["bouamra_2022", "dupuit_2019", "murphy_2021", "huiberts_2023", "sardeli_2018", "mcleod_2023"], "no_gold": false, "split": "real"}
+{"id": "R4", "question": "Are free weights better than machines for a beginner?", "gold": [], "no_gold": true, "split": "real"}
+{"id": "R5", "question": "Does creatine really help with getting extra reps in beginners?", "gold": ["burke_2023", "cribb_2007", "wang_2024", "forbes_2021", "santos_2021", "devries_2014"], "no_gold": false, "split": "real"}
+{"id": "R6", "question": "Will there be any loss of strength if creatine usage is stopped?", "gold": [], "no_gold": true, "split": "real"}
+{"id": "R7", "question": "Doing ab crunches or core exercises really helps with fat loss in the midsection area?", "gold": [], "no_gold": true, "split": "real"}
+{"id": "R8", "question": "For really obese older people, are there any benefits of strength training?", "gold": ["csapo_2015", "obryan_2022", "sardeli_2018", "dupuit_2019", "orr_2008"], "no_gold": false, "split": "real"}
+{"id": "R9", "question": "Obese people should prioritize strength training for fat loss or cardio?", "gold": ["dupuit_2019", "murphy_2021", "bouamra_2022", "grgic_2018b", "huiberts_2023", "obryan_2022", "sabag_2018"], "no_gold": false, "split": "real"}
+{"id": "R10", "question": "Is tricep overhead extension better than tricep pushdown to train my long head of triceps?", "gold": [], "no_gold": true, "split": "real"}

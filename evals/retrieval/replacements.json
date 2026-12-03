@@ -1,0 +1,196 @@
+{
+  "dropped_drafts": 2,
+  "llm_calls": 46,
+  "tokens": 15982,
+  "replaced": [
+    {
+      "id": "G013",
+      "split": "heldout",
+      "reason": "about study methods or statistics (wording rule)",
+      "old_question": "Why should we look at the range of results, not just the average, when reviewing strength‑training studies?",
+      "old_anchor": "steele_2023#abstract@0.50",
+      "new_question": "Will doing more sets and reps make my muscles grow bigger?",
+      "new_anchor": "schoenfeld_2016#abstract@1.00"
+    },
+    {
+      "id": "G024",
+      "split": "tuning",
+      "reason": "about study methods or statistics (wording rule)",
+      "old_question": "How was the rest time different for the fast‑velocity training group compared to the other groups?",
+      "old_anchor": "orssatto_2019#results@0.57",
+      "new_question": "If I keep the total work the same, will lifting heavier weights make me stronger faster than lifting lighter weights?",
+      "new_anchor": "carvalho_2022#discussion@0.00"
+    },
+    {
+      "id": "G025",
+      "split": "tuning",
+      "reason": "asks about the paper's stated limitation, not about training",
+      "old_question": "What’s the downside they point out about how long the training programs lasted?",
+      "old_anchor": "carvalho_2022#discussion@0.61",
+      "new_question": "Will doing more weight‑training sessions each week boost my strength more, even if I don’t keep the total work the same?",
+      "new_anchor": "grgic_2018#abstract@0.57"
+    },
+    {
+      "id": "G028",
+      "split": "heldout",
+      "reason": "anchored in unknown",
+      "old_question": "How does letting the bar slow down more or less during bench‑press sets (like 0%, 15%, 25%, or 50% slower) affect strength, muscle activation, and growth in trained guys?",
+      "old_anchor": "parejablanco_2020#unknown@0.25",
+      "new_question": "Does taking creatine boost my muscle creatine levels more than a placebo after I’ve been lifting?",
+      "new_anchor": "cribb_2007#results@0.83"
+    },
+    {
+      "id": "G030",
+      "split": "heldout",
+      "reason": "anchored in unknown",
+      "old_question": "Will doing HIIT plus weight training help overweight/obese women after menopause build more muscle?",
+      "old_anchor": "dupuit_2019#unknown@0.83",
+      "new_question": "Does training to failure boost my leg‑extension stamina more than stopping with a couple reps left?",
+      "new_anchor": "hermann_2025#discussion@0.41"
+    },
+    {
+      "id": "G032",
+      "split": "heldout",
+      "reason": "anchored in methods",
+      "old_question": "How do you measure and compare the average speed of each rep before and after a workout when you go to failure?",
+      "old_anchor": "parejablanco_2020#methods@0.74",
+      "new_question": "Which speed‑focused workout helped boost the early burst of strength the most?",
+      "new_anchor": "parejablanco_2020#discussion@0.47"
+    },
+    {
+      "id": "G033",
+      "split": "tuning",
+      "reason": "anchored in introduction",
+      "old_question": "Does taking creatine while lifting make older women stronger and bigger?",
+      "old_anchor": "santos_2021#introduction@0.75",
+      "new_question": "How does doing plyometric training affect my vertical jump in teen athletes?",
+      "new_anchor": "chen_2023#results@0.33"
+    },
+    {
+      "id": "G035",
+      "split": "tuning",
+      "reason": "anchored in introduction",
+      "old_question": "Is it okay for kids before puberty to do high‑intensity leg plyo moves like deep jumps?",
+      "old_anchor": "chen_2023#introduction@0.50",
+      "new_question": "Which kind of dynamic stretch—just bodyweight or with light/heavy weights—helps older folks get the biggest boost in hip extension flexibility?",
+      "new_anchor": "alizadeh_2023#discussion@0.29"
+    },
+    {
+      "id": "G036",
+      "split": "heldout",
+      "reason": "anchored in methods",
+      "old_question": "Which strength number should I use—1‑RM or 10‑RM—when adding results to the meta‑analysis?",
+      "old_anchor": "sterbakken_2025#methods@0.47",
+      "new_question": "What kind of workout should older folks do to keep both muscles and bones strong?",
+      "new_anchor": "obryan_2022#abstract@0.75"
+    },
+    {
+      "id": "G037",
+      "split": "tuning",
+      "reason": "anchored in introduction",
+      "old_question": "Why should we keep building strength all season in team sports?",
+      "old_anchor": "cuthbert_2021#introduction@0.73",
+      "new_question": "How does straight-up weight training compare to linear and daily‑changing programs for building lean muscle?",
+      "new_anchor": "grgic_2017b#discussion@0.19"
+    },
+    {
+      "id": "G041",
+      "split": "tuning",
+      "reason": "about study methods or statistics (wording rule)",
+      "old_question": "Which age groups were part of the resistance‑training studies?",
+      "old_anchor": "burke_2023#results@0.00",
+      "new_question": "What's the best combo of how often I train, how many sets, rep range, and rest time between reps to get stronger?",
+      "new_anchor": "borde_2015#abstract@0.56"
+    },
+    {
+      "id": "G046",
+      "split": "heldout",
+      "reason": "anchored in methods",
+      "old_question": "How do they group different creatine doses when looking at strength gains?",
+      "old_anchor": "forbes_2021#methods@0.80",
+      "new_question": "Does whey protein really help you bounce back faster after a tough workout?",
+      "new_anchor": "davies_2018#discussion@0.11"
+    },
+    {
+      "id": "G047",
+      "split": "tuning",
+      "reason": "anchored in introduction",
+      "old_question": "Which kind of amino acids—essential or non‑essential—helps boost protein building after a workout?",
+      "old_anchor": "schoenfeld_2013#introduction@0.17",
+      "new_question": "Does doing more workouts or training longer make you stronger, faster, and more powerful?",
+      "new_anchor": "morris_2022#discussion@0.38"
+    },
+    {
+      "id": "G052",
+      "split": "tuning",
+      "reason": "anchored in introduction",
+      "old_question": "Do linear periodization and daily undulating periodization lead to different muscle growth?",
+      "old_anchor": "grgic_2017b#introduction@0.71",
+      "new_question": "How much protein should I eat each day to boost muscle growth when I lift weights, and does the ideal amount change if I'm under 65 versus 65 or older?",
+      "new_anchor": "nunes_2022#abstract@0.33"
+    },
+    {
+      "id": "G058",
+      "split": "tuning",
+      "reason": "asks about a sensitivity analysis (leaving out an outlier study)",
+      "old_question": "How does weight training affect the result when you leave out the most out‑of‑the‑ordinary study?",
+      "old_anchor": "alizadeh_2023#results@0.67",
+      "new_question": "Which resistance‑training routine works best for boosting my handball throw speed?",
+      "new_anchor": "bragazzi_2020#discussion@0.16"
+    },
+    {
+      "id": "G063",
+      "split": "tuning",
+      "reason": "about study methods or statistics (wording rule)",
+      "old_question": "What's a good way to statistically compare and rank how effective different strength‑training programs are when review summaries aren't enough?",
+      "old_anchor": "currier_2026#discussion@0.74",
+      "new_question": "What should we focus on more than just hitting exact workout rules to get more people to stick with training?",
+      "new_anchor": "currier_2026#discussion@0.34"
+    },
+    {
+      "id": "G066",
+      "split": "tuning",
+      "reason": "asks whether a measurement reflects swelling: a measurement question in heavy jargon",
+      "old_question": "After about 10 weeks of weight training (around 20 workouts), does the muscle damage go down while real muscle size goes up, and is the tight connection between muscle phosphate levels and muscle size actually due to swelling instead of true growth?",
+      "old_anchor": "biazon_2019#discussion@0.40",
+      "new_question": "Can doing weight training and cardio together boost leg strength and endurance in female athletes?",
+      "new_anchor": "montalvoperez_2021#discussion@0.07"
+    },
+    {
+      "id": "G070",
+      "split": "heldout",
+      "reason": "about IGF-1 and the brain, not training (spot check: bad)",
+      "old_question": "How does IGF‑1 help the brain grow and stay healthy, like keeping neurons alive and boosting brain size?",
+      "old_anchor": "herold_2019#discussion@0.67",
+      "new_question": "Will doing more weight‑training sessions each week (like three instead of one) help me build more muscle?",
+      "new_anchor": "arntz_2022#discussion@0.68"
+    },
+    {
+      "id": "G073",
+      "split": "tuning",
+      "reason": "anchored in methods",
+      "old_question": "What numbers define trivial, small, moderate, and large effect sizes in strength‑training studies?",
+      "old_anchor": "bazvalle_2022#methods@0.88",
+      "new_question": "What workout did they do (how long, how often, how hard, and any warm‑up/cool‑down) that gave big gains in walking and balance?",
+      "new_anchor": "papa_2017#results@1.00"
+    },
+    {
+      "id": "G076",
+      "split": "tuning",
+      "reason": "anchored in introduction",
+      "old_question": "Can short, fast‑paced weight training boost a female cyclist’s hip‑thrust strength and power more than regular weight training?",
+      "old_anchor": "zouita_2023#introduction@0.50",
+      "new_question": "What's the best way to boost volume and intensity while cutting workout time—like using agonist‑antagonist or upper‑lower supersets?",
+      "new_anchor": "krzysztofik_2019#discussion@0.68"
+    },
+    {
+      "id": "G077",
+      "split": "tuning",
+      "reason": "anchored in introduction",
+      "old_question": "Does weight training boost strength in older folks, but not really help with their mobility issues or overall quality of life?",
+      "old_anchor": "papa_2017#introduction@0.60",
+      "new_question": "How does doing resistance training for 24 weeks change brain thickness in people with MS?",
+      "new_anchor": "herold_2019#discussion@0.53"
+    }
+  ]
+}

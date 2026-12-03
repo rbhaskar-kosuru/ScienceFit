@@ -34,16 +34,25 @@ class RAG:
         self.prompt = get_prompt(prompt_version or config.LLM_PROMPT_VERSION)
 
     def ask(self, question: str, top_k: int = config.TOP_K) -> dict:
-        if off_topic(question):
-            return response(NO_EVIDENCE, refused=True)
-        relevant = [h for h in self.rerank(question, self.candidates(question))
-                    if h["relevance"] >= config.MIN_RERANK_SCORE]
-        hits = select(relevant, top_k)
+        hits = self.retrieve(question, top_k)["hits"]
         if not hits:
             return response(NO_EVIDENCE, refused=True)
         answer = normalise_brackets(self.generate(self.prompt.system, self.prompt.build(question, hits)))
         cited, unverified = validate_citations(answer, {h["paper"] for h in hits})
         return response(answer, sources=sources(hits, cited), unverified=unverified)
+
+    def retrieve(self, question: str, top_k: int = config.TOP_K) -> dict:
+        """The search path ask() uses, every stage kept (the retrieval eval scores them): "pool" (vector search),
+        "reranked" (the capped candidates, reranked, before the threshold and the top-k cut) and "hits" (what the
+        LLM gets). "refused": "off_topic", "no_relevant" (nothing above MIN_RERANK_SCORE) or None. Settings are read
+        at call time, so the eval can override them at run time."""
+        if off_topic(question):
+            return {"pool": [], "reranked": [], "hits": [], "refused": "off_topic"}
+        pool = self.store.query(question, k=config.CANDIDATE_POOL)
+        reranked = self.rerank(question, select(pool, config.CANDIDATE_K, config.CANDIDATE_PER_PAPER))
+        relevant = [h for h in reranked if h["relevance"] >= config.MIN_RERANK_SCORE]
+        hits = select(relevant, top_k, config.MAX_CHUNKS_PER_PAPER)
+        return {"pool": pool, "reranked": reranked, "hits": hits, "refused": None if hits else "no_relevant"}
 
     def candidates(self, question: str) -> list[dict]:
         """Top CANDIDATE_POOL chunks by vector distance, then best-first with at most CANDIDATE_PER_PAPER per paper,
