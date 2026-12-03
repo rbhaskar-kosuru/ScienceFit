@@ -1,0 +1,47 @@
+{
+  "ok": 6,
+  "bad": 2,
+  "unfilled": 0,
+  "items": {
+    "G015": {
+      "verdict": "ok",
+      "note": "",
+      "replaced": false
+    },
+    "G004": {
+      "verdict": "ok",
+      "note": "",
+      "replaced": false
+    },
+    "G036": {
+      "verdict": "bad",
+      "note": "this does not look like a proper question for this study/paper",
+      "replaced": true
+    },
+    "G032": {
+      "verdict": "ok",
+      "note": "",
+      "replaced": true
+    },
+    "G029": {
+      "verdict": "ok",
+      "note": "",
+      "replaced": false
+    },
+    "G018": {
+      "verdict": "ok",
+      "note": "",
+      "replaced": false
+    },
+    "G014": {
+      "verdict": "ok",
+      "note": "",
+      "replaced": false
+    },
+    "G070": {
+      "verdict": "bad",
+      "note": "Paper was about resistance training impact on cognitive improvements, not on IGF-1 effects.",
+      "replaced": true
+    }
+  }
+}

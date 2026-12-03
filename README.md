@@ -112,6 +112,9 @@ src/embed.py             embedder (FastEmbed nomic-embed-text-v1.5, task prefixe
 src/store.py             Qdrant store: points, payloads, alias switch, errors without keys
 src/rerank.py            cross-encoder (FastEmbed)
 src/rag.py               retrieve, refuse, generate, validate citations
+src/eval_questions.py    retrieval-eval question sets: generated (LLM, cached), real set, gold review
+src/eval_replace.py      retrieval eval: swaps generated questions about methods or intros (B13)
+src/eval_retrieval.py    retrieval eval: paper-level recall/MRR/nDCG, ablations, sweeps, rerankers
 src/prompts.py           prompts v1 to v5
 src/llm.py               OpenAI-compatible client
 src/redact.py            strips API keys from error text
@@ -122,6 +125,7 @@ docker-compose.yml       API + Qdrant server
 corpus/v1/               frozen corpus v1: manifest snapshot (metadata only) and how to rebuild it
 evals/run_smoke.py       smoke eval
 evals/smoke.json         questions and expected papers
+evals/retrieval/         retrieval-eval questions, gold review and results (see its README)
 evals/archive/           saved answers from earlier runs (old auto-check; see its README)
 evals/runs/              outputs with paper passages (gitignored)
 tests/conftest.py        blanks .env settings, blocks the network, fake embedder, in-memory Qdrant
@@ -138,6 +142,7 @@ tests/test_store.py      Qdrant store, incremental ingest, --rebuild, embedder p
 tests/test_api.py        API loads no models at import; /health needs only the store
 tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only
 tests/test_docker.py     compose/Dockerfile/.dockerignore checks, migration on in-memory collections
+tests/test_retrieval_eval.py  retrieval-eval metrics, dedupe, anchors, gold-review parsing, B13 replacement
 docs/                    configuration and API reference
 .github/workflows/       CI: pytest on every push and pull request
 ```

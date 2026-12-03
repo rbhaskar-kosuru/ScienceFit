@@ -77,7 +77,7 @@ LLM_API_KEY=gsk_...
 LLM_PROMPT_VERSION=v2
 ```
 
-Leave them blank for local Ollama with prompt v1. Each model gets the prompt it graded best with (table below). `LLM_EXTRA_PARAMS` takes provider-only request fields as JSON, e.g. `{"reasoning_effort": "low"}`. With a hosted LLM, the question and the retrieved passages are sent to that provider. Embeddings always use Ollama. `<think>…</think>` text is stripped, any separate reasoning field is ignored and `【id】` citations become `[id]` before citations are validated.
+Leave them blank for local Ollama with prompt v1. Each model gets the prompt it graded best with (table below). `LLM_EXTRA_PARAMS` takes provider-only request fields as JSON, e.g. `{"reasoning_effort": "low"}`. With a hosted LLM, the question and the retrieved passages are sent to that provider. Embeddings and reranking always run locally in-process (FastEmbed, ONNX), whatever the LLM provider: only the LLM is hosted. `<think>…</think>` text is stripped, any separate reasoning field is ignored and `【id】` citations become `[id]` before citations are validated.
 
 | Prompt | Status | What it is |
 |---|---|---|
