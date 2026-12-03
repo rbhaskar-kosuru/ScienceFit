@@ -49,8 +49,11 @@ CORPUS = "corpus_v1"  # bump when the chunk schema changes
 COLLECTION = f"{CORPUS}__nomic-v1.5"  # an alias: `ingest --rebuild` builds a new collection, then points this at it
 
 # Ingest
-CHUNK_SIZE = 800
-CHUNK_OVERLAP = 150
+CHUNKER = "paragraph"  # src/chunking.py, CHUNK_TOKENS cap (won on retrieval: evals/retrieval/chunking_results.md).
+# "chars": CHUNK_SIZE-character windows, the old default.
+CHUNK_SIZE = 800  # chars chunker only
+CHUNK_OVERLAP = 150  # chars chunker only
+CHUNK_TOKENS = 200  # paragraph chunker only: MiniLM tokens per chunk, contextual header included
 EMBED_BATCH = 4  # chunks per ONNX batch: on 640 chunks, 4 took 105 s and 1.1 GB peak, 32 took 204 s and 2.4 GB
 
 # Retrieval

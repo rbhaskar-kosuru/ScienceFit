@@ -281,9 +281,16 @@ def split_sections(text: str) -> tuple[str, str, str]:
 
 
 class Chunker:
+    """The default: fixed character windows with overlap, whitespace collapsed, within one section."""
     def __init__(self, size: int = config.CHUNK_SIZE, overlap: int = config.CHUNK_OVERLAP):
         self.size = size
         self.overlap = overlap
+
+    def signature(self) -> list:
+        return [self.size, self.overlap]
+
+    def chunk(self, label: str, text: str, wrapped: bool = False, header: str = "") -> list[str]:
+        return self.split(text)
 
     def split(self, text: str) -> list[str]:
         text = re.sub(r"\s+", " ", text).strip()
@@ -359,7 +366,7 @@ def fingerprint(paper_id: str, source: str, chunks: list[str], sections: list[st
     """What the paper's vectors depend on: text source, the embedded text (contextual header + chunk: covers the
     title, sections and chunk text), the chunking settings, prefix and embedder. Same fingerprint: no re-embed."""
     return _hash({"paper": paper_id, "source": source, "model": embed_model, "prefix": config.DOC_PREFIX,
-                  "chunking": [config.CHUNK_SIZE, config.CHUNK_OVERLAP],
+                  "chunking": make_chunker(count=len).signature(),
                   "texts": [contextual_header(meta.get("title"), sec) + c for c, sec in zip(chunks, sections)]})
 
 
@@ -372,10 +379,22 @@ def _hash(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:32]
 
 
-def chunk_paper(labelled: list[tuple[str, str]], chunker: "Chunker") -> tuple[list[str], list[str]]:
+def make_chunker(count=None):
+    """The chunker config.CHUNKER names. `count` (a token counter) only matters for the paragraph chunker."""
+    if config.CHUNKER == "chars":
+        return Chunker(config.CHUNK_SIZE, config.CHUNK_OVERLAP)
+    if config.CHUNKER == "paragraph":
+        from .chunking import MiniLMTokens, ParagraphChunker
+        return ParagraphChunker(config.CHUNK_TOKENS, count or MiniLMTokens())
+    raise ValueError(f"unknown CHUNKER {config.CHUNKER!r}")
+
+
+def chunk_paper(labelled: list[tuple[str, str]], chunker, source: str = "xml",
+                title: str | None = None) -> tuple[list[str], list[str]]:
+    """Chunks and their section labels. PDF text is wrapped lines; the header counts toward a token cap."""
     chunks, sections = [], []
     for label, section_text in labelled:
-        pieces = chunker.split(section_text)
+        pieces = chunker.chunk(label, section_text, source == "pdf", contextual_header(title, label))
         chunks += pieces
         sections += [label] * len(pieces)
     return chunks, sections
@@ -383,16 +402,17 @@ def chunk_paper(labelled: list[tuple[str, str]], chunker: "Chunker") -> tuple[li
 
 def ingest_all(papers_dir: Path = config.PAPERS_DIR, records: list[dict] | None = None, store=None,
                rebuild: bool = False, xml_dir: Path = config.XML_DIR, abstracts_dir: Path = config.ABSTRACTS_DIR,
-               alias: str = config.COLLECTION) -> dict:
+               alias: str = config.COLLECTION, *, keep_old: bool = False) -> dict:
     """Bring the index in line with the manifest's included papers. Returns counts:
     added, changed (re-embedded), metadata (payload only), deleted, unchanged, chunks (total in the index).
 
     Incremental (default): only new or changed papers are embedded; papers no longer included are deleted.
     `rebuild`, or no index yet: everything goes into a new collection, and the alias switches to it only when it is
-    complete; a failed rebuild deletes the new collection and leaves the alias (the working index) untouched."""
+    complete; a failed rebuild deletes the new collection and leaves the alias (the working index) untouched.
+    The collection the alias pointed to before is deleted unless `keep_old` (kept for a rollback)."""
     from .store import VectorStore, chunk_payloads
     store = store if store is not None else VectorStore(alias)
-    loader, chunker = PaperLoader(papers_dir, records, xml_dir, abstracts_dir), Chunker()
+    loader, chunker = PaperLoader(papers_dir, records, xml_dir, abstracts_dir), make_chunker()
     if warnings := loader.warnings():
         print("Warning: these PDFs are NOT ingested:\n" + "\n".join(warnings))
     counts = dict.fromkeys(("added", "changed", "metadata", "deleted", "unchanged"), 0)
@@ -408,7 +428,7 @@ def ingest_all(papers_dir: Path = config.PAPERS_DIR, records: list[dict] | None 
         seen = set()
         for paper_id, labelled, meta in loader.load():
             seen.add(paper_id)
-            chunks, sections = chunk_paper(labelled, chunker)
+            chunks, sections = chunk_paper(labelled, chunker, loader.sources[paper_id], meta.get("title"))
             fp, mh = fingerprint(paper_id, loader.sources[paper_id], chunks, sections, meta), meta_hash(meta)
             old = existing.get(paper_id)
             if old and old["fingerprint"] == fp and old["meta_hash"] == mh:
@@ -436,26 +456,44 @@ def ingest_all(papers_dir: Path = config.PAPERS_DIR, records: list[dict] | None 
         raise
     if rebuild:
         store.point_alias(alias, building)
-        if previous and previous != building:
+        if previous and previous != building and not keep_old:
             store.drop(previous)
+        elif previous and previous != building:
+            print(f"Kept {previous} (rollback: point {alias} back at it).")
         store.name = alias
     counts["chunks"] = store.count()
     return counts
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Sync the vector index with the papers the manifest marks as included.")
     ap.add_argument("--rebuild", action="store_true",
                     help="embed everything into a new collection; switch to it only when it is complete")
-    args = ap.parse_args()
+    ap.add_argument("--chunker", choices=["chars", "paragraph"], default=config.CHUNKER,
+                    help="paragraph: structure-aware chunks (src/chunking.py) into their own collection")
+    ap.add_argument("--tokens", type=int, default=config.CHUNK_TOKENS, help="paragraph chunker: token cap")
+    ap.add_argument("--keep-old", action="store_true",
+                    help="with --rebuild: keep the collection the alias pointed to before, for a rollback")
+    args = ap.parse_args(argv)
+    alias = chunker_alias(args.chunker, args.tokens)
     from .store import StoreError
     try:
-        counts = ingest_all(rebuild=args.rebuild)
+        counts = ingest_all(rebuild=args.rebuild, alias=alias, keep_old=args.keep_old)
     except StoreError as e:
         print(f"Ingest failed: {e}", file=sys.stderr)
         sys.exit(1)
     print("Done. " + ", ".join(f"{k} {v}" for k, v in counts.items() if k != "chunks")
-          + f". {counts['chunks']} chunks in {config.COLLECTION}.")
+          + f". {counts['chunks']} chunks in {alias}.")
+
+
+def chunker_alias(chunker: str, tokens: int) -> str:
+    """Set the chunking knobs for this run. The default chunker (config.CHUNKER, and for paragraphs config.CHUNK_TOKENS)
+    uses config.COLLECTION; any other gets its own alias, so a trial never replaces the working index."""
+    is_default = chunker == config.CHUNKER and (chunker == "chars" or tokens == config.CHUNK_TOKENS)
+    config.CHUNKER, config.CHUNK_TOKENS = chunker, tokens
+    if is_default:
+        return config.COLLECTION
+    return f"{config.COLLECTION}__chars" if chunker == "chars" else f"{config.COLLECTION}__para{tokens}"
 
 
 if __name__ == "__main__":

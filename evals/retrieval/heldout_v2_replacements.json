@@ -1,0 +1,40 @@
+{
+  "rounds": [
+    {
+      "llm_calls": 6,
+      "tokens": 2066,
+      "replaced": [
+        {
+          "id": "H001",
+          "reason": "question points at the study (they/them/their wording)",
+          "old_question": "Which cluster set style are they testing to see how it changes muscle and nerve adaptations versus regular sets?",
+          "old_anchor": "davies_2021#abstract@0.00",
+          "new_question": "Why should we look at how different people respond, not just the average result, when checking out a workout plan?",
+          "new_anchor": "steele_2023#abstract@0.00"
+        },
+        {
+          "id": "H009",
+          "reason": "question points at the study (they/them/their wording)",
+          "old_question": "How did they make sure everyone started the same, accounted for dominant arm/leg, and avoided fatigue when testing the workout plans?",
+          "old_anchor": "refalo_2024#discussion@0.68",
+          "new_question": "How does quad size change after training when using the FAIL method versus the RIR method?",
+          "new_anchor": "refalo_2024#discussion@0.14"
+        }
+      ]
+    },
+    {
+      "llm_calls": 2,
+      "tokens": 666,
+      "replaced": [
+        {
+          "id": "H001",
+          "reason": "by reading: replacement asks how to analyse responses to a programme (study method)",
+          "old_question": "Why should we look at how different people respond, not just the average result, when checking out a workout plan?",
+          "old_anchor": "steele_2023#abstract@0.00",
+          "new_question": "What training tweaks give the biggest strength and muscle gains when doing low‑intensity leg work with blood‑flow restriction?",
+          "new_anchor": "loenneke_2011#abstract@0.00"
+        }
+      ]
+    }
+  ]
+}

@@ -198,7 +198,8 @@ def evaluate(rag, questions: list[dict], variant: dict) -> list[dict]:
                      "final": papers_in_order(res["hits"])}
             gold = set(q["gold"])
             titles = {h["paper"]: h.get("title", "") for h in res["pool"]}
-            rows.append({"id": q["id"], "split": q["split"], "gold": sorted(gold), "refused": res["refused"],
+            rows.append({"id": q["id"], "split": q["split"], "set": q.get("set", "v1"), "gold": sorted(gold),
+                         "refused": res["refused"],
                          "text_source": q.get("text_source"), "design": q.get("design"),
                          "dense": ranks["dense"][:20], "reranked": ranks["reranked"], "final": ranks["final"],
                          "top3_titles": [titles.get(p, "") for p in ranks["reranked"][:3]],
@@ -207,8 +208,8 @@ def evaluate(rag, questions: list[dict], variant: dict) -> list[dict]:
 
 
 def load_questions(split: str) -> tuple[list[dict], list[dict]]:
-    generated = [{**q, "gold": [q["paper_id"]]} for q in read_jsonl(QUESTIONS) if q["split"] == split]
-    real = [{**q, "split": "real"} for q in read_jsonl(REAL_QUESTIONS) if "gold" in q]
+    generated = [{**q, "gold": [q["paper_id"]], "set": "v1"} for q in read_jsonl(QUESTIONS) if q["split"] == split]
+    real = [{**q, "split": "real", "set": "v1"} for q in read_jsonl(REAL_QUESTIONS) if "gold" in q]
     return generated, real
 
 

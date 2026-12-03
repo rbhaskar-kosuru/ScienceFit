@@ -3,7 +3,7 @@
     python -m src.eval_questions generate       # Part A: 80 generated questions -> questions.jsonl
     python -m src.eval_questions review         # Part B: real set + LLM candidate papers -> gold_review.md
     python -m src.eval_replace                  # B13: swap unsuitable generated questions (see that module)
-    python -m src.eval_questions apply-review   # after ticking gold_review.md: gold -> real_questions.jsonl
+    python -m src.eval_questions apply-review   # after ticking gold_review.md: gold -> real_questions_v1.jsonl
 
 Generated questions: 80 chunks of corpus v1, stratified by (text_source, design), at most 2 per paper. Call 1 writes
 a question answerable from the chunk, call 2 rewrites it as a gym-goer would type it; questions that still point at
@@ -27,7 +27,7 @@ from . import config
 
 EVAL_DIR = config.ROOT / "evals" / "retrieval"
 QUESTIONS = EVAL_DIR / "questions.jsonl"
-REAL_QUESTIONS = EVAL_DIR / "real_questions.jsonl"
+REAL_QUESTIONS = EVAL_DIR / "real_questions_v1.jsonl"
 GOLD_REVIEW = EVAL_DIR / "gold_review.md"
 SPOT_CHECK = EVAL_DIR / "spot_check.json"
 REPLACEMENTS = EVAL_DIR / "replacements.json"  # B13 log, written by src/eval_replace.py
@@ -198,18 +198,29 @@ def split_ids(ids: list[str], n_tuning: int = N_TUNING, seed: int = SEED) -> dic
 class CachedLLM:
     """generate(system, prompt) through LLMClient, cached by a hash of model + params + messages."""
 
-    def __init__(self, client=None, path: Path = LLM_CACHE):
+    def __init__(self, client=None, path: Path = LLM_CACHE, usage_log: Path | None = None, step: str = ""):
         if client is None:
             from .llm import LLMClient
             client = LLMClient(extra_params={**config.LLM_EXTRA_PARAMS, **LLM_PARAMS})
         self.client, self.path = client, path
+        self.usage_log, self.step = usage_log, step  # one JSON line per real call: step + token counts
         self.cache = json.loads(path.read_text()) if path.is_file() else {}
-        self.calls = self.hits = self.tokens = 0
+        self.calls = self.hits = self.tokens = self.prompt_tokens = self.completion_tokens = 0
 
     def key(self, system: str, prompt: str) -> str:
         blob = json.dumps([getattr(self.client, "model", ""), getattr(self.client, "extra_params", {}),
                            config.LLM_TEMPERATURE, config.LLM_SEED, system, prompt], sort_keys=True)
         return hashlib.sha256(blob.encode()).hexdigest()
+
+    def count_usage(self, usage: dict) -> None:
+        counts = {f: int(usage.get(f) or 0) for f in ("prompt_tokens", "completion_tokens", "total_tokens")}
+        self.prompt_tokens += counts["prompt_tokens"]
+        self.completion_tokens += counts["completion_tokens"]
+        self.tokens += counts["total_tokens"]
+        if self.usage_log:
+            self.usage_log.parent.mkdir(parents=True, exist_ok=True)
+            with self.usage_log.open("a") as fh:
+                fh.write(json.dumps({"step": self.step, "model": getattr(self.client, "model", ""), **counts}) + "\n")
 
     def generate(self, system: str, prompt: str) -> str:
         k = self.key(system, prompt)
@@ -224,7 +235,7 @@ class CachedLLM:
                 raise QuotaSpent(str(e)[:200]) from None
             raise
         self.calls += 1
-        self.tokens += int((getattr(self.client, "last_usage", {}) or {}).get("total_tokens", 0))
+        self.count_usage(getattr(self.client, "last_usage", {}) or {})
         self.cache[k] = out
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
