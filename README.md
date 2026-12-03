@@ -2,13 +2,13 @@
 
 [![tests](https://github.com/rbhaskar-kosuru/ScienceFit/actions/workflows/tests.yml/badge.svg)](https://github.com/rbhaskar-kosuru/ScienceFit/actions/workflows/tests.yml)
 
-ScienceFit is a RAG chatbot I built to answer resistance-training questions from a curated library of peer-reviewed papers. The model sees only retrieved passages, is told to cite every claim with a paper ID, and each ID is checked against what was retrieved. If no passage clears a relevance threshold, it refuses without calling the model. The library is 100 papers (6,227 chunks; corpus v1, frozen in [`corpus/v1/`](corpus/v1/README.md)): 60 read from publisher XML, 12 from PDF and 28 from the abstract only (79 of the 100 are open access). Full text comes first: a paper with only its abstract gets in only if it is a landmark paper, scoring 0.85 or more. On a 7-question smoke test with `gpt-oss-120b`, an LLM grader (Claude) rated the answers 3 good, 4 ok and 0 bad, and I checked all 7 grades and agreed. Those grades are from the earlier 23-paper library. That is a smoke test, not a benchmark. Retrieval runs in-process on CPU (FastEmbed ONNX models and Qdrant, no GPU, no torch). It runs on an 8 GB MacBook Pro (M3) with a local 3B model, and any OpenAI-compatible model works through 3 `.env` settings.
+ScienceFit is a RAG chatbot I built to answer resistance-training questions from a curated library of peer-reviewed papers. The model sees only retrieved passages, is told to cite every claim with a paper ID, and each ID is checked against what was retrieved. If no passage clears a relevance threshold, it refuses without calling the model. The library is 100 papers (6,850 chunks; corpus v1, frozen in [`corpus/v1/`](corpus/v1/README.md)): 60 read from publisher XML, 12 from PDF and 28 from the abstract only (79 of the 100 are open access). Full text comes first: a paper with only its abstract gets in only if it is a landmark paper, scoring 0.85 or more. On a 7-question smoke test with `gpt-oss-120b`, an LLM grader (Claude) rated the answers 3 good, 4 ok and 0 bad, and I checked all 7 grades and agreed. Those grades are from the earlier 23-paper library. That is a smoke test, not a benchmark. Retrieval runs in-process on CPU (FastEmbed ONNX models and Qdrant, no GPU, no torch). It runs on an 8 GB MacBook Pro (M3) with a local 3B model, and any OpenAI-compatible model works through 3 `.env` settings.
 
 ```mermaid
 flowchart TB
     subgraph offline["Offline: build the library"]
         direction LR
-        A["Curate<br/>OpenAlex + PubMed + LLM check<br/>XML, PDF or abstract"] --> B["Ingest<br/>sections, chunks<br/>changed papers only"] --> C[("Qdrant<br/>6,227 chunks")]
+        A["Curate<br/>OpenAlex + PubMed + LLM check<br/>XML, PDF or abstract"] --> B["Ingest<br/>sections, chunks<br/>changed papers only"] --> C[("Qdrant<br/>6,850 chunks")]
     end
     subgraph online["Online: answer a question"]
         direction LR
@@ -76,7 +76,7 @@ All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/a
 ## How it works
 
 1. **Curate** (`src/curate.py`, `src/fulltext.py`, `src/scope_check.py`). Searches OpenAlex with 29 queries (open access or not), drops off-topic papers with keyword rules, scores the rest (40% citations, 35% study design, 25% journal) and cuts those below 0.65. An LLM (`gpt-oss-120b`) then labels each remaining paper in or out of scope; labels are cached, and a paper already in the library is never dropped by it, only listed for review. Walking best score first, papers are added until the library has 100. Each gets the best text available: the publisher's JATS XML from Europe PMC, else an open-access PDF (OpenAlex's links, then Unpaywall's), else the abstract. Full text comes first: an abstract-only paper enters only at a score of 0.85 or more, and if it was screened on its title alone, the gate and the LLM check run again on its PubMed abstract. Study design comes from a title that declares it, then PubMed publication types, then keywords. The title goes first because PubMed tags a narrative review in this library as a meta-analysis.
-2. **Ingest** (`src/ingest.py`, `src/jats.py`). Reads the publisher's structured full text (JATS XML from Europe PMC) when the paper has it, so sections, tables and references come labelled; otherwise reads the PDF, strips front matter and references and labels sections from headings; otherwise uses the abstract, and the UI marks those sources "abstract only". Then it cuts 800-character chunks that never cross a section. Each chunk is embedded (`nomic-embed-text-v1.5` on FastEmbed) with its paper title and section, because "we found…" means little without them, and stored in Qdrant. Ingest is incremental: a fingerprint per paper (text source, text, chunking, embedder) means only new or changed papers are embedded and dropped papers deleted. `--rebuild` builds a new collection and switches the alias to it only when it is complete, so a failed run keeps the old index.
+2. **Ingest** (`src/ingest.py`, `src/jats.py`). Reads the publisher's structured full text (JATS XML from Europe PMC) when the paper has it, so sections, tables and references come labelled; otherwise reads the PDF, strips front matter and references and labels sections from headings; otherwise uses the abstract, and the UI marks those sources "abstract only". Then it packs whole paragraphs into chunks of up to 200 tokens that never cross a section (`src/chunking.py`): long paragraphs split at sentence ends, tables kept whole up to 450 tokens. Each chunk is embedded (`nomic-embed-text-v1.5` on FastEmbed) with its paper title and section, because "we found…" means little without them, and stored in Qdrant. Ingest is incremental: a fingerprint per paper (text source, text, chunking, embedder) means only new or changed papers are embedded and dropped papers deleted. `--rebuild` builds a new collection and switches the alias to it only when it is complete, so a failed run keeps the old index.
 3. **Retrieve** (`src/rag.py`, `src/rerank.py`). Vector search (exact, in Qdrant local mode) returns the 100 closest chunks, at most 4 per paper go on, and a cross-encoder (`ms-marco-MiniLM-L-6-v2` on FastEmbed) reranks up to 20. Vector search matches topic; the cross-encoder reads question and passage together, so it ranks passages that answer the question higher. Introductions rank lower, because they mostly describe other studies.
 4. **Answer** (`src/prompts.py`, `src/llm.py`). The top 5 passages, at most 2 per paper, go to the model with a list of allowed citation IDs. Passages carry an ID and a section but no title, so there is no header to copy. With no passage above the threshold, the model isn't called.
 5. **Verify** (`src/rag.py`). Every cited ID is checked against the retrieved papers. IDs that weren't retrieved and author-style citations are flagged, and an answer that cites none of its sources gets a warning. This checks IDs, not whether the passage supports the claim.
@@ -97,6 +97,8 @@ All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/a
 
 Retrieval was identical across all four, one graded run each. With v1, `gpt-oss-120b` first passed 4 of 9 on the auto-check because it wrote `【id】` instead of `[id]`; the validator now normalises that. I use `gpt-oss-120b` with v2 when hosted (no author names in either v2 run) and the 3B model with v1 locally. v1 stays the code default because the default model is the local 3B, and v1 is its best prompt. Prompts v3 to v5 stay opt-in: v3 and v4 read more easily but combined numbers from passages (v4 scored 3 good, 3 ok, 1 bad), and v5 marks second-hand evidence but still presents one narrative review as a finding.
 
+**Chunking:** paragraph chunks of up to 200 tokens replaced 800/150-character windows: recall@5 0.883 vs 0.833 on the 60 tuning questions, 0.750 vs 0.700 on 20 held-out questions run once ([`chunking_results.md`](evals/retrieval/chunking_results.md)).
+
 ## Project structure
 
 ```
@@ -108,13 +110,16 @@ src/manifest.py          list of judged papers, shared by curate and ingest; met
 src/fulltext.py          PMCID lookup (incl. Europe PMC by DOI), Europe PMC full-text XML, Unpaywall PDF links
 src/jats.py              JATS XML → labelled sections
 src/ingest.py            XML, PDF or abstract text, section labels, chunks, fingerprints, incremental sync, --rebuild
+src/chunking.py          paragraph chunker (default): token cap, sentence overlap, tables whole up to 450 tokens
 src/embed.py             embedder (FastEmbed nomic-embed-text-v1.5, task prefixes)
 src/store.py             Qdrant store: points, payloads, alias switch, errors without keys
 src/rerank.py            cross-encoder (FastEmbed)
 src/rag.py               retrieve, refuse, generate, validate citations
 src/eval_questions.py    retrieval-eval question sets: generated (LLM, cached), real set, gold review
 src/eval_replace.py      retrieval eval: swaps generated questions about methods or intros (B13)
+src/eval_v2.py           retrieval eval v2 sets: real R1–R50 + gold review, 20 new held-out questions
 src/eval_retrieval.py    retrieval eval: paper-level recall/MRR/nDCG, ablations, sweeps, rerankers
+src/eval_chunks.py       chunking comparison: paragraph-chunk collections vs 800/150-character chunks, same metrics
 src/prompts.py           prompts v1 to v5
 src/llm.py               OpenAI-compatible client
 src/redact.py            strips API keys from error text
@@ -138,6 +143,9 @@ tests/test_gate.py       relevance gate, audit, population tag
 tests/test_sources.py    evidence labels on sources
 tests/test_llm.py        LLM client, prompts, eval output
 tests/test_secrets.py    no key in errors, output, logs or tracked files
+tests/test_chunking.py   paragraph chunker rules (fake token counter)
+tests/test_eval_v2.py    v2 question sets: word-for-word check, tick parser, held-out filters, token log
+tests/test_eval_chunks.py chunking comparison: winner rule, v2 flag, held-out once
 tests/test_store.py      Qdrant store, incremental ingest, --rebuild, embedder prefixes, reranker scores, key safety
 tests/test_api.py        API loads no models at import; /health needs only the store
 tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only

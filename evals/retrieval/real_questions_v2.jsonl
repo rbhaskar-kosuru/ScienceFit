@@ -1,0 +1,50 @@
+{"id": "R1", "question": "Low repetitions or high repetitions: which are better for muscle hypertrophy?", "gold": ["carvalho_2022", "currier_2023", "lopez_2020", "plotkin_2022", "schoenfeld_2017", "csapo_2015"], "no_gold": false, "split": "real", "set": "v2"}
+{"id": "R2", "question": "In a cutting phase, what is the ideal number of sets to do for muscle retention?", "gold": ["currier_2023", "murphy_2021", "pelland_2025", "sardeli_2018", "bazvalle_2022", "carvalho_2022", "currier_2026"], "no_gold": false, "split": "real", "set": "v2"}
+{"id": "R3", "question": "Does strength training help in losing body fat in a cutting phase?", "gold": ["bouamra_2022", "dupuit_2019", "murphy_2021", "huiberts_2023", "sardeli_2018", "mcleod_2023"], "no_gold": false, "split": "real", "set": "v2"}
+{"id": "R4", "question": "Are free weights better than machines for a beginner?", "gold": [], "no_gold": true, "split": "real", "set": "v2"}
+{"id": "R5", "question": "Does creatine really help with getting extra reps in beginners?", "gold": ["burke_2023", "cribb_2007", "wang_2024", "forbes_2021", "santos_2021", "devries_2014"], "no_gold": false, "split": "real", "set": "v2"}
+{"id": "R6", "question": "Will there be any loss of strength if creatine usage is stopped?", "gold": [], "no_gold": true, "split": "real", "set": "v2"}
+{"id": "R7", "question": "Doing ab crunches or core exercises really helps with fat loss in the midsection area?", "gold": [], "no_gold": true, "split": "real", "set": "v2"}
+{"id": "R8", "question": "For really obese older people, are there any benefits of strength training?", "gold": ["csapo_2015", "obryan_2022", "sardeli_2018", "dupuit_2019", "orr_2008"], "no_gold": false, "split": "real", "set": "v2"}
+{"id": "R9", "question": "Obese people should prioritize strength training for fat loss or cardio?", "gold": ["dupuit_2019", "murphy_2021", "bouamra_2022", "grgic_2018b", "huiberts_2023", "obryan_2022", "sabag_2018"], "no_gold": false, "split": "real", "set": "v2"}
+{"id": "R10", "question": "Is tricep overhead extension better than tricep pushdown to train my long head of triceps?", "gold": [], "no_gold": true, "split": "real", "set": "v2"}
+{"id": "R11", "question": "Is it really important to train to failure for best muscle hypertrophy?", "set": "v2", "split": "real", "gold": ["grgic_2021", "hermann_2025", "lopez_2020", "refalo_2022", "refalo_2024", "robinson_2024"], "no_gold": false}
+{"id": "R12", "question": "Can I start high-rep strength training for my parents who are older?", "set": "v2", "split": "real", "gold": ["centner_2018", "borde_2015", "csapo_2015", "currier_2023"], "no_gold": false}
+{"id": "R13", "question": "What age will be the best to start lifting weights?", "set": "v2", "split": "real", "gold": ["behm_2017", "lesinski_2016", "lesinski_2020", "bright_2023", "granacher_2016"], "no_gold": false}
+{"id": "R14", "question": "Can we make a 3-year-old kid start lifting weights?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R15", "question": "Is training legs thrice a week better than twice a week?", "set": "v2", "split": "real", "gold": ["grgic_2018", "pelland_2025", "schoenfeld_2016b", "schoenfeld_2018", "borde_2015", "cuthbert_2021"], "no_gold": false}
+{"id": "R16", "question": "If I'm lifting heavy, does range of motion really matter?", "set": "v2", "split": "real", "gold": ["krzysztofik_2019", "pallares_2021"], "no_gold": false}
+{"id": "R17", "question": "If I'm taking protein only 1 g per 1 kg of body weight, but my strength training is consistent, can I still see results?", "set": "v2", "split": "real", "gold": ["morton_2017", "nunes_2022", "finger_2014"], "no_gold": false}
+{"id": "R18", "question": "If I'm skinny fat and I have belly fat and love handles, does strength training help, or should I do cardio?", "set": "v2", "split": "real", "gold": ["sabag_2018", "bouamra_2022", "dupuit_2019", "grgic_2018b", "huiberts_2023"], "no_gold": false}
+{"id": "R19", "question": "For biceps, bicep curls or hammer curls: which one builds more thickness?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R20", "question": "Do women get bulky if they lift weights?", "set": "v2", "split": "real", "gold": ["hagstrom_2019", "huiberts_2023", "refalo_2025"], "no_gold": false}
+{"id": "R21", "question": "Can women lift weights during periods?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R22", "question": "If I'm bulking but I do ab exercises, can I lose belly fat?", "set": "v2", "split": "real", "gold": ["bouamra_2022", "murphy_2021"], "no_gold": false}
+{"id": "R23", "question": "Should I take protein before my workout or after the workout?", "set": "v2", "split": "real", "gold": ["cribb_2006", "morton_2017", "schoenfeld_2013"], "no_gold": false}
+{"id": "R24", "question": "I don't have machines in my gym. Can I still grow muscles using dumbbells?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R25", "question": "How long should I do a workout for better results?", "set": "v2", "split": "real", "gold": ["borde_2015", "pelland_2025", "ralston_2017", "schoenfeld_2016", "schoenfeld_2016b", "schoenfeld_2018"], "no_gold": false}
+{"id": "R26", "question": "Do I need to follow a training program, or just lift weights randomly?", "set": "v2", "split": "real", "gold": ["grgic_2017b", "williams_2017"], "no_gold": false}
+{"id": "R27", "question": "Is it okay if I train after 10 pm?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R28", "question": "If I don't warm up before lifting weights, will I be injured?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R29", "question": "Is it okay if I don't have gym clothes to start lifting weights?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R30", "question": "I feel tired with my workouts. Should I stop them or continue?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R31", "question": "My body aches after a day of working out at the gym. Should I stop?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R32", "question": "Does functional training or strength training help my athletic performance?", "set": "v2", "split": "real", "gold": ["granacher_2016", "cuthbert_2021", "huiberts_2023", "lesinski_2016", "morris_2022", "montalvoperez_2021", "wang_2025", "zouita_2023"], "no_gold": false}
+{"id": "R33", "question": "Does working out help with migraine?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R34", "question": "If I have diabetes, does strength training help reduce my blood sugar?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R35", "question": "My mom has diabetes. Should I tell her to do cardio or lift weights?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R36", "question": "Does cycling help build calves?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R37", "question": "Incline chest press or flat bench press: which one builds more upper chest?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R38", "question": "Do I need to take pre-workout before doing exercise?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R39", "question": "I eat rice and Greek yogurt before going to the gym. Is it fine?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R40", "question": "My ankles hurt if I do incline walking. Is it normal?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R41", "question": "What are the best exercises to slim down love handles?", "set": "v2", "split": "real", "gold": ["dupuit_2019", "bouamra_2022"], "no_gold": false}
+{"id": "R42", "question": "Best exercises to tone legs for girls ?", "set": "v2", "split": "real", "gold": ["hagstrom_2019", "arntz_2022", "huiberts_2023", "refalo_2025"], "no_gold": false}
+{"id": "R43", "question": "My mom is losing balance when she walks. Should she start training because she's obese?", "set": "v2", "split": "real", "gold": ["orr_2008", "borde_2015", "granacher_2022", "sardeli_2018", "steib_2010"], "no_gold": false}
+{"id": "R44", "question": "How do I build myself without weights at home?", "set": "v2", "split": "real", "gold": ["behm_2023"], "no_gold": false}
+{"id": "R45", "question": "Can you explain the correct form for bench press?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R46", "question": "Does taking zinc help if I'm lifting weights?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R47", "question": "Will I lose my hair if I take creatine monohydrate?", "set": "v2", "split": "real", "gold": [], "no_gold": true}
+{"id": "R48", "question": "Does velocity-based training really help my performance in cricket?", "set": "v2", "split": "real", "gold": ["montalvoperez_2021", "orange_2022"], "no_gold": false}
+{"id": "R49", "question": "What is blood flow restriction and How does it help with my training?", "set": "v2", "split": "real", "gold": ["biazon_2019", "das_2022", "loenneke_2011", "centner_2018", "grnfeldt_2020"], "no_gold": false}
+{"id": "R50", "question": "If I have 5 reps in reserve, can I still build my muscle?", "set": "v2", "split": "real", "gold": ["grgic_2021", "hermann_2025", "refalo_2024", "halperin_2021", "refalo_2022", "robinson_2024"], "no_gold": false}

@@ -117,11 +117,30 @@ def test_fingerprint_covers_source_text_title_chunking_and_embedder(monkeypatch)
     assert fp != ingest.fingerprint("a", "xml", ["text"], ["results"], {"title": "T2"})
     assert fp != ingest.fingerprint(*base, embed_model="other")
     assert fp == ingest.fingerprint("a", "xml", ["text"], ["results"], {"title": "T", "score": 0.1})  # payload only
+    monkeypatch.setattr(config, "CHUNK_TOKENS", config.CHUNK_TOKENS + 1)
+    assert fp != ingest.fingerprint(*base)
+
+
+def test_chars_chunker_fingerprint_covers_its_size(monkeypatch):
+    base = ("a", "xml", ["text"], ["results"], {"title": "T"})
+    monkeypatch.setattr(config, "CHUNKER", "chars")
+    fp = ingest.fingerprint(*base)
     monkeypatch.setattr(config, "CHUNK_SIZE", config.CHUNK_SIZE + 1)
     assert fp != ingest.fingerprint(*base)
 
 
 # --- --rebuild ---
+
+
+def test_rebuild_with_keep_old_keeps_the_previous_collection(tmp_path, mem_store):
+    store = mem_store(ALIAS, create=False)
+    run(tmp_path, store, library(tmp_path, {"a_2020": ("Gains rose.", "A")}))
+    first = store.target(ALIAS)
+    ingest.ingest_all(papers_dir=tmp_path, records=library(tmp_path, {"a_2020": ("Gains rose.", "A")}), store=store,
+                      rebuild=True, xml_dir=tmp_path / "xml", abstracts_dir=tmp_path / "abstracts", alias=ALIAS,
+                      keep_old=True)
+    names = {c.name for c in store.client.get_collections().collections}
+    assert store.target(ALIAS) != first and names == {first, store.target(ALIAS)}
 
 
 def test_rebuild_switches_the_alias_only_when_complete_and_drops_the_old_collection(tmp_path, mem_store):

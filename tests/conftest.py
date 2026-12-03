@@ -31,6 +31,22 @@ def no_network(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", guarded_lookup)
 
 
+class WordTokens:
+    """Stands in for src.chunking.MiniLMTokens: word count, no tokenizer files (the default chunker counts tokens)."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __call__(self, text: str) -> int:
+        return len(text.split())
+
+
+@pytest.fixture(autouse=True)
+def no_tokenizer_files(monkeypatch):
+    from src import chunking
+    monkeypatch.setattr(chunking, "MiniLMTokens", WordTokens)
+
+
 @pytest.fixture(autouse=True)
 def audit_to_tmp(monkeypatch, tmp_path):
     """Curate runs in tests write their gate audit to a temp folder, never evals/runs/."""
