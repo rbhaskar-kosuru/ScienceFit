@@ -13,7 +13,7 @@ class FakeStore:
         self.hits = hits
         self.queries = []
 
-    def query(self, question, k=20):
+    def query(self, question, k=20, mode="dense"):
         self.queries.append(question)
         return [dict(h) for h in self.hits]
 
@@ -502,7 +502,7 @@ def test_candidates_pool_is_capped_per_paper_before_reranking(monkeypatch):
     pool = [hit("ralston_2017", i) for i in range(67)] + [hit("currier_2026"), hit("behm_2023", 0), hit("behm_2023", 1)]
     store, reranker = FakeStore(pool), FakeReranker([1.0] * 20)
     ks = []
-    store.query = lambda question, k=20: ks.append(k) or [dict(h) for h in pool]
+    store.query = lambda question, k=20, mode="dense": ks.append(k) or [dict(h) for h in pool]
     rag = RAG(store, reranker, lambda s, p: "x")
     chosen = rag.candidates("How many sets per week?")
     assert ks == [100]

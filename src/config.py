@@ -56,7 +56,18 @@ CHUNK_OVERLAP = 150  # chars chunker only
 CHUNK_TOKENS = 200  # paragraph chunker only: MiniLM tokens per chunk, contextual header included
 EMBED_BATCH = 4  # chunks per ONNX batch: on 640 chunks, 4 took 105 s and 1.1 GB peak, 32 took 204 s and 2.4 GB
 
+# Keyword search: BM25 sparse vectors (FastEmbed, no ONNX model: stopwords + stemmer), stored next to the dense
+# vectors in each point (named vectors). Qdrant applies IDF at search time. Changing these requires a re-ingest.
+SPARSE_MODEL = "Qdrant/bm25"
+DENSE_VECTOR = "dense"   # vector names inside a collection
+SPARSE_VECTOR = "bm25"
+
 # Retrieval
+SEARCH_MODE = "dense"   # "dense" (nomic vectors), "bm25" (keywords only) or "hybrid" (both, fused with RRF).
+# Compared on corpus v1: evals/retrieval/hybrid_results.md. Switching needs no re-ingest (both vectors are stored).
+SEARCH_MODES = ("dense", "bm25", "hybrid")
+HYBRID_PREFETCH = 100   # hybrid: top chunks from each of dense and BM25 before fusion
+RRF_K = 60              # hybrid: reciprocal rank fusion constant, 1 / (k + rank); pinned so local and server agree
 CANDIDATE_POOL = 100    # chunks pulled from the vector store before the per-paper cap
 CANDIDATE_PER_PAPER = 4 # max chunks per paper among the reranker candidates: a title match can't fill the pool
 CANDIDATE_K = 20        # vector-search candidates sent to the reranker

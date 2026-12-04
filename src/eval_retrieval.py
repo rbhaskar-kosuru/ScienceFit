@@ -158,15 +158,15 @@ def overrides(values: dict):
 # --- search path with caches ---
 
 class CachedStore:
-    """The vector pool per question is the same in every config: search once, hand out fresh copies."""
+    """The search pool per question and mode is the same in every config: search once, hand out fresh copies."""
 
     def __init__(self, store):
         self.store, self.cache = store, {}
 
-    def query(self, question: str, k: int) -> list[dict]:
-        if (question, k) not in self.cache:
-            self.cache[(question, k)] = self.store.query(question, k=k)
-        return [dict(h) for h in self.cache[(question, k)]]
+    def query(self, question: str, k: int, mode: str = "dense") -> list[dict]:
+        if (question, k, mode) not in self.cache:
+            self.cache[(question, k, mode)] = self.store.query(question, k=k, mode=mode)
+        return [dict(h) for h in self.cache[(question, k, mode)]]
 
 
 class CachedReranker:

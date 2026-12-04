@@ -1,8 +1,10 @@
 """Vector store: Qdrant, cosine. Local mode (on disk in config.QDRANT_DIR) unless config.QDRANT_URL is set (a Qdrant
 server or Qdrant Cloud, with QDRANT_API_KEY sent in a header).
 
-Each chunk is one point. Point IDs are deterministic (paper_id + chunk index), so re-adding a paper overwrites its
-points in place. The payload is the chunk metadata (paper, chunk_index, section, secondhand, text_source, the
+Each chunk is one point with two named vectors: config.DENSE_VECTOR (nomic, cosine) and config.SPARSE_VECTOR (BM25,
+IDF applied by Qdrant). query() searches by config.SEARCH_MODE: dense, bm25, or hybrid (both, fused with RRF).
+Collections built before BM25 have one unnamed dense vector: they still answer dense searches.
+Point IDs are deterministic (paper_id + chunk index), so re-adding a paper overwrites its points in place. The payload is the chunk metadata (paper, chunk_index, section, secondhand, text_source, the
 manifest fields), the raw chunk text, and two hashes ingest uses to skip unchanged papers: `fingerprint` (what the
 vectors depend on) and `meta_hash` (the rest of the payload).
 
@@ -74,13 +76,17 @@ def connect(path: Path | str = config.QDRANT_DIR, url: str | None = None, api_ke
 class VectorStore:
     """`name` is the collection or alias searched and written (config.COLLECTION is an alias, see ingest)."""
 
-    def __init__(self, name: str = config.COLLECTION, client=None, embedder=None, path: Path | str = config.QDRANT_DIR):
+    def __init__(self, name: str = config.COLLECTION, client=None, embedder=None, path: Path | str = config.QDRANT_DIR,
+                 sparse=None):
         self.client = client if client is not None else connect(path)
         self.name = name
         if embedder is None:
             from .embed import Embedder  # the model loads on first use
             embedder = Embedder()
-        self.embedder = embedder
+        if sparse is None:
+            from .embed import SparseEmbedder
+            sparse = SparseEmbedder()
+        self.embedder, self.sparse = embedder, sparse
 
     # --- collections ---
 
@@ -91,12 +97,21 @@ class VectorStore:
     @guarded("creating the collection")
     def create(self, name: str) -> None:
         from qdrant_client import models
-        self.client.create_collection(name, vectors_config=models.VectorParams(
-            size=self.embedder.dim, distance=models.Distance.COSINE))
+        self.client.create_collection(
+            name,
+            vectors_config={config.DENSE_VECTOR: models.VectorParams(size=self.embedder.dim,
+                                                                     distance=models.Distance.COSINE)},
+            sparse_vectors_config={config.SPARSE_VECTOR: models.SparseVectorParams(modifier=models.Modifier.IDF)})
         if config.QDRANT_URL:  # local mode has no payload indexes (it scans); a server uses them for filters
             for field, kind in (("paper", models.PayloadSchemaType.KEYWORD),
                                 ("chunk_index", models.PayloadSchemaType.INTEGER)):
                 self.client.create_payload_index(name, field, field_schema=kind)
+
+    @guarded("reading the collection config")
+    def has_sparse(self, name: str | None = None) -> bool:
+        """True if the collection (or alias) stores named dense + BM25 vectors; False for an older dense-only one."""
+        sparse = self.client.get_collection(name or self.name).config.params.sparse_vectors or {}
+        return config.SPARSE_VECTOR in sparse
 
     @guarded("deleting a collection")
     def drop(self, name: str) -> None:
@@ -130,13 +145,14 @@ class VectorStore:
             self.delete_paper(paper_id)
             return
         sections = sections or ["unknown"] * len(chunks)
-        vectors = self.embedder.embed_documents([contextual_header(meta.get("title"), sec) + c
-                                                 for c, sec in zip(chunks, sections)])
+        texts = [contextual_header(meta.get("title"), sec) + c for c, sec in zip(chunks, sections)]
+        vectors = [{config.DENSE_VECTOR: d, config.SPARSE_VECTOR: s}
+                   for d, s in zip(self.embedder.embed_documents(texts), self.sparse.embed_documents(texts))]
         payloads = chunk_payloads(paper_id, chunks, meta, sections, fingerprint, meta_hash)
         self._upsert(paper_id, vectors, payloads)
 
     @guarded("writing points")
-    def _upsert(self, paper_id: str, vectors: list[list[float]], payloads: list[dict]) -> None:
+    def _upsert(self, paper_id: str, vectors: list[dict], payloads: list[dict]) -> None:
         from qdrant_client import models
         points = [models.PointStruct(id=point_id(paper_id, p["chunk_index"]), vector=v, payload=p)
                   for v, p in zip(vectors, payloads)]
@@ -178,15 +194,40 @@ class VectorStore:
             if offset is None:
                 return out
 
-    def query(self, question: str, k: int = config.CANDIDATE_K) -> list[dict]:
+    def query(self, question: str, k: int = config.CANDIDATE_K, mode: str = "dense") -> list[dict]:
+        """Top k chunks for `mode`: "dense", "bm25" or "hybrid". Every hit has "search_score" (cosine similarity,
+        BM25 score or RRF score); dense hits also "distance" (1 - cosine)."""
+        if mode not in config.SEARCH_MODES:
+            raise ValueError(f"unknown search mode {mode!r}; use one of {config.SEARCH_MODES}")
         if self.count() == 0:
             return []
-        return self._search(self.embedder.embed_query(question), k)
+        named = self.has_sparse()
+        if mode != "dense" and not named:
+            raise StoreError(f"Qdrant: {self.name} has no BM25 vectors; rebuild it (python -m src.ingest --rebuild)")
+        hits = self._search(self._request(question, k, mode, named))
+        if mode == "dense":
+            hits = [{"distance": 1 - h["search_score"], **h} for h in hits]
+        return hits
+
+    def _request(self, question: str, k: int, mode: str, named: bool) -> dict:
+        """Keyword arguments for query_points. Hybrid: dense top HYBRID_PREFETCH + BM25 top HYBRID_PREFETCH, fused by
+        reciprocal rank (RRF_K), top k kept."""
+        from qdrant_client import models
+        if mode == "dense":
+            return {"query": self.embedder.embed_query(question), "using": config.DENSE_VECTOR if named else None,
+                    "limit": k}
+        if mode == "bm25":
+            return {"query": self.sparse.embed_query(question), "using": config.SPARSE_VECTOR, "limit": k}
+        prefetch = [models.Prefetch(query=self.embedder.embed_query(question), using=config.DENSE_VECTOR,
+                                    limit=config.HYBRID_PREFETCH),
+                    models.Prefetch(query=self.sparse.embed_query(question), using=config.SPARSE_VECTOR,
+                                    limit=config.HYBRID_PREFETCH)]
+        return {"prefetch": prefetch, "query": models.RrfQuery(rrf=models.Rrf(k=config.RRF_K)), "limit": k}
 
     @guarded("searching")
-    def _search(self, vector: list[float], k: int) -> list[dict]:
-        res = self.client.query_points(self.name, query=vector, limit=k, with_payload=True).points
-        return [{"distance": 1 - p.score, **{f: v for f, v in p.payload.items() if f not in INTERNAL}} for p in res]
+    def _search(self, request: dict) -> list[dict]:
+        res = self.client.query_points(self.name, with_payload=True, **request).points
+        return [{"search_score": p.score, **{f: v for f, v in p.payload.items() if f not in INTERNAL}} for p in res]
 
     @guarded("counting points")
     def count(self) -> int:

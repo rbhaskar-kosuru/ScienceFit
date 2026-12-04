@@ -34,7 +34,12 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 | `CHUNK_TOKENS`     | 200                                    | Paragraph chunker: MiniLM tokens per chunk, header included; changing it needs a re-ingest |
 | `CHUNK_SIZE`       | 800                                    | `chars` chunker only: characters per chunk |
 | `CHUNK_OVERLAP`    | 150                                    | `chars` chunker only: preserves context across splits |
-| `CANDIDATE_POOL`   | 100                                    | Chunks pulled from the vector store before the per-paper cap |
+| `SEARCH_MODE`      | `dense`                                | `dense` (nomic vectors), `bm25` (keywords only) or `hybrid` (dense top 100 + BM25 top 100, fused by RRF); compared in `evals/retrieval/hybrid_results.md`. No re-ingest: every point stores both vectors |
+| `SPARSE_MODEL`     | `Qdrant/bm25`                          | FastEmbed BM25 (stopwords + stemmer, no ONNX model); Qdrant applies IDF at search time. Changing it needs `ingest --rebuild` |
+| `DENSE_VECTOR`, `SPARSE_VECTOR` | `dense`, `bm25`           | Vector names inside a collection; changing them needs `ingest --rebuild` |
+| `HYBRID_PREFETCH`  | 100                                    | Hybrid: chunks taken from each of dense and BM25 before fusion |
+| `RRF_K`            | 60                                     | Hybrid: reciprocal rank fusion constant, 1 / (k + rank); pinned (Qdrant's default is 2) |
+| `CANDIDATE_POOL`   | 100                                    | Chunks pulled from the search before the per-paper cap |
 | `CANDIDATE_PER_PAPER` | 4                                   | Max chunks per paper among reranker candidates  |
 | `CANDIDATE_K`      | 20                                     | Vector-search candidates sent to the reranker   |
 | `TOP_K`            | 5                                      | Max excerpts passed to the LLM                  |
@@ -60,9 +65,9 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 
 ## What needs a re-ingest
 
-- **No re-ingest:** LLM, prompt version, reranker, retrieval settings (`CANDIDATE_*`, `TOP_K`, `MIN_RERANK_SCORE`, `QUALITY_WEIGHT`, `INTRO_PENALTY`, `MAX_CHUNKS_PER_PAPER`). Restart the API.
+- **No re-ingest:** LLM, prompt version, reranker, `SEARCH_MODE`, `HYBRID_PREFETCH`, `RRF_K`, retrieval settings (`CANDIDATE_*`, `TOP_K`, `MIN_RERANK_SCORE`, `QUALITY_WEIGHT`, `INTRO_PENALTY`, `MAX_CHUNKS_PER_PAPER`). Restart the API.
 - **Re-ingest:** anything that changes the manifest (included papers, scores, designs), the text on disk, `CHUNKER`, `CHUNK_TOKENS` (`CHUNK_SIZE`, `CHUNK_OVERLAP` with `chars`) or section rules. Stop the API, run `python -m src.ingest` (incremental: only changed papers are embedded), then start the API.
-- **Rebuild:** `EMBED_MODEL` or the prefixes. Bump `COLLECTION`'s embedder part and run `python -m src.ingest --rebuild`.
+- **Rebuild:** `EMBED_MODEL`, the prefixes, `SPARSE_MODEL` or the vector names. Bump `COLLECTION`'s embedder part (for `EMBED_MODEL`) and run `python -m src.ingest --rebuild`. A collection built before BM25 (one unnamed dense vector) still answers `dense` searches; `bm25` / `hybrid` on it fail with "rebuild it", and a plain `python -m src.ingest` rebuilds it automatically.
 - **Curation rules** (gate, weights, `CURATE_MIN_SCORE`): `python -m src.curate --rejudge`, then re-ingest.
 - **Full text** (new or changed XML in `data/xml/`, or a change to `src/jats.py`): `python -m src.curate --fetch-xml` if needed, then re-ingest.
 - **A bigger library** (new searches, `CURATE_TARGET_TOTAL`): `python -m src.curate`, then re-ingest.

@@ -364,8 +364,11 @@ class PaperLoader:
 def fingerprint(paper_id: str, source: str, chunks: list[str], sections: list[str], meta: dict,
                 embed_model: str = config.EMBED_MODEL) -> str:
     """What the paper's vectors depend on: text source, the embedded text (contextual header + chunk: covers the
-    title, sections and chunk text), the chunking settings, prefix and embedder. Same fingerprint: no re-embed."""
+    title, sections and chunk text), the chunking settings, prefix, embedder and the BM25 setup (model and vector
+    names). Same fingerprint: no re-embed."""
+    sparse = [config.SPARSE_MODEL, config.DENSE_VECTOR, config.SPARSE_VECTOR]
     return _hash({"paper": paper_id, "source": source, "model": embed_model, "prefix": config.DOC_PREFIX,
+                  "sparse": sparse,
                   "chunking": make_chunker(count=len).signature(),
                   "texts": [contextual_header(meta.get("title"), sec) + c for c, sec in zip(chunks, sections)]})
 
@@ -417,7 +420,7 @@ def ingest_all(papers_dir: Path = config.PAPERS_DIR, records: list[dict] | None 
         print("Warning: these PDFs are NOT ingested:\n" + "\n".join(warnings))
     counts = dict.fromkeys(("added", "changed", "metadata", "deleted", "unchanged"), 0)
     previous = store.target(alias)
-    rebuild = rebuild or not store.exists(alias)
+    rebuild = rebuild or not store.exists(alias) or not store.has_sparse(alias)  # a dense-only index can't take BM25
     if rebuild:
         building = f"{alias}__{datetime.now():%Y%m%d_%H%M%S_%f}"
         store.create(building)
