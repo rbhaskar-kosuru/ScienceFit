@@ -72,6 +72,33 @@ class FakeEmbedder:
         return [1.0, 0.5, 0.2]
 
 
+class FakeSparse:
+    """Stands in for src.embed.SparseEmbedder: one term per distinct lowercase word (crc32 index), weight = count.
+    No model files."""
+    model_name = "fake-bm25"
+
+    def __init__(self):
+        self.documents, self.queries = [], []
+
+    @staticmethod
+    def vector(text, weigh=True):
+        import zlib
+        from qdrant_client import models
+        counts = {}
+        for word in text.lower().split():
+            i = zlib.crc32(word.strip(".,?!:()").encode())
+            counts[i] = counts.get(i, 0) + 1
+        return models.SparseVector(indices=list(counts), values=[float(c if weigh else 1) for c in counts.values()])
+
+    def embed_documents(self, texts):
+        self.documents += texts
+        return [self.vector(t) for t in texts]
+
+    def embed_query(self, text):
+        self.queries.append(text)
+        return self.vector(text, weigh=False)
+
+
 @pytest.fixture
 def mem_store():
     """Factory: a VectorStore on an in-memory Qdrant with the fake embedder; the collection exists unless
@@ -80,7 +107,8 @@ def mem_store():
     from src.store import VectorStore
 
     def make(name="test", create=True, client=None):
-        store = VectorStore(name, client=client or QdrantClient(location=":memory:"), embedder=FakeEmbedder())
+        store = VectorStore(name, client=client or QdrantClient(location=":memory:"), embedder=FakeEmbedder(),
+                            sparse=FakeSparse())
         if create:
             store.create(name)
         return store

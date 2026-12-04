@@ -1,4 +1,4 @@
-"""RAG: vector search → rerank → refuse or generate → validate citations."""
+"""RAG: search (config.SEARCH_MODE: dense, bm25 or hybrid) → rerank → refuse or generate → validate citations."""
 import re
 import math
 import argparse
@@ -48,17 +48,17 @@ class RAG:
         at call time, so the eval can override them at run time."""
         if off_topic(question):
             return {"pool": [], "reranked": [], "hits": [], "refused": "off_topic"}
-        pool = self.store.query(question, k=config.CANDIDATE_POOL)
+        pool = self.store.query(question, k=config.CANDIDATE_POOL, mode=config.SEARCH_MODE)
         reranked = self.rerank(question, select(pool, config.CANDIDATE_K, config.CANDIDATE_PER_PAPER))
         relevant = [h for h in reranked if h["relevance"] >= config.MIN_RERANK_SCORE]
         hits = select(relevant, top_k, config.MAX_CHUNKS_PER_PAPER)
         return {"pool": pool, "reranked": reranked, "hits": hits, "refused": None if hits else "no_relevant"}
 
     def candidates(self, question: str) -> list[dict]:
-        """Top CANDIDATE_POOL chunks by vector distance, then best-first with at most CANDIDATE_PER_PAPER per paper,
-        up to CANDIDATE_K. Contextual headers make every chunk of a title-matching paper look close, so without
+        """Top CANDIDATE_POOL chunks from the search (config.SEARCH_MODE), then best-first with at most
+        CANDIDATE_PER_PAPER per paper, up to CANDIDATE_K. Contextual headers make every chunk of a title-matching paper look close, so without
         the cap one paper fills all the reranker's slots."""
-        pool = self.store.query(question, k=config.CANDIDATE_POOL)
+        pool = self.store.query(question, k=config.CANDIDATE_POOL, mode=config.SEARCH_MODE)
         return select(pool, config.CANDIDATE_K, config.CANDIDATE_PER_PAPER)
 
     def rerank(self, question: str, hits: list[dict]) -> list[dict]:

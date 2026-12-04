@@ -55,6 +55,7 @@ def test_dockerfile_matches_ci_python_bakes_models_and_runs_as_non_root():
                      if s.get("uses", "").startswith("actions/setup-python"))
     assert re.search(rf"^FROM python:{re.escape(ci_python)}\.\d+-slim$", text, re.M)
     assert "TextEmbedding(config.EMBED_MODEL" in text and "TextCrossEncoder(config.RERANK_MODEL" in text
+    assert "SparseTextEmbedding(config.SPARSE_MODEL" in text
     assert "HF_HUB_OFFLINE=1" in text and re.search(r"^USER app$", text, re.M) and "HEALTHCHECK" in text
     assert ".env" not in re.sub(r"#.*", "", text)  # never copied in
 

@@ -15,15 +15,16 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-# Both FastEmbed models are downloaded at build time, so a container never downloads at start. Only config.py is
+# The FastEmbed models (embedder, reranker, BM25 stopwords/stemmer files) are downloaded at build time, so a container never downloads at start. Only config.py is
 # copied first: code changes don't invalidate this 610 MB layer, but a model change in config.py does.
 USER app
 COPY --chown=app:app src/__init__.py src/config.py src/
 RUN python -c "from src import config; \
-from fastembed import TextEmbedding; \
+from fastembed import SparseTextEmbedding, TextEmbedding; \
 from fastembed.rerank.cross_encoder import TextCrossEncoder; \
 TextEmbedding(config.EMBED_MODEL, cache_dir=str(config.MODEL_CACHE_DIR)); \
-TextCrossEncoder(config.RERANK_MODEL, cache_dir=str(config.MODEL_CACHE_DIR))"
+TextCrossEncoder(config.RERANK_MODEL, cache_dir=str(config.MODEL_CACHE_DIR)); \
+SparseTextEmbedding(config.SPARSE_MODEL, cache_dir=str(config.MODEL_CACHE_DIR))"
 # From here on, Hugging Face is never contacted: a missing model fails instead of downloading.
 ENV HF_HUB_OFFLINE=1
 

@@ -12,7 +12,7 @@ from src.ingest import PaperLoader
 from src.rag import RAG
 from src.rerank import Reranker
 from src.store import StoreError, VectorStore, point_id
-from tests.conftest import FakeEmbedder
+from tests.conftest import FakeEmbedder, FakeSparse
 
 ALIAS = "corpus_test__fake"
 
@@ -36,7 +36,8 @@ def test_payload_round_trips_with_section_secondhand_and_text_source(mem_store):
     store.add("a_2020", ["We found gains.", "Doe et al. [6] reported gains."], meta, ["results", "discussion"])
     hits = sorted(store.query("q"), key=lambda h: h["chunk_index"])
     assert hits[0] == {**meta, "paper": "a_2020", "chunk_index": 0, "section": "results", "secondhand": False,
-                       "text": "We found gains.", "distance": pytest.approx(hits[0]["distance"])}
+                       "text": "We found gains.", "distance": pytest.approx(hits[0]["distance"]),
+                       "search_score": pytest.approx(1 - hits[0]["distance"])}
     assert hits[1]["secondhand"] is True and "fingerprint" not in hits[1] and "meta_hash" not in hits[1]
     assert 0 <= hits[0]["distance"] <= 2  # cosine distance = 1 - similarity
 
@@ -121,6 +122,13 @@ def test_fingerprint_covers_source_text_title_chunking_and_embedder(monkeypatch)
     assert fp != ingest.fingerprint(*base)
 
 
+def test_fingerprint_covers_the_bm25_setup(monkeypatch):
+    base = ("a", "xml", ["text"], ["results"], {"title": "T"})
+    fp = ingest.fingerprint(*base)
+    monkeypatch.setattr(config, "SPARSE_MODEL", "other/bm25")
+    assert fp != ingest.fingerprint(*base)
+
+
 def test_chars_chunker_fingerprint_covers_its_size(monkeypatch):
     base = ("a", "xml", ["text"], ["results"], {"title": "T"})
     monkeypatch.setattr(config, "CHUNKER", "chars")
@@ -172,10 +180,10 @@ def test_failed_rebuild_keeps_the_working_index_and_leaves_no_partial_collection
 
 def test_local_store_on_disk_survives_a_reopen(tmp_path):
     path = tmp_path / "qdrant"
-    store = VectorStore(ALIAS, client=store_mod.connect(path), embedder=FakeEmbedder())
+    store = VectorStore(ALIAS, client=store_mod.connect(path), embedder=FakeEmbedder(), sparse=FakeSparse())
     run(tmp_path, store, library(tmp_path, {"a_2020": ("Gains rose.", "A")}))
     store.close()
-    reopened = VectorStore(ALIAS, client=store_mod.connect(path), embedder=FakeEmbedder())
+    reopened = VectorStore(ALIAS, client=store_mod.connect(path), embedder=FakeEmbedder(), sparse=FakeSparse())
     assert reopened.count() == 1 and reopened.papers()["a_2020"]["chunks"] == 1
     reopened.close()
 
@@ -199,7 +207,7 @@ FAKE_KEY = "qdrant-fake-key-1234567890abcdef"
 def test_qdrant_key_never_appears_in_store_errors(monkeypatch):
     monkeypatch.setattr(config, "QDRANT_API_KEY", FAKE_KEY)
     client = store_mod.connect(url="http://localhost:9", api_key=FAKE_KEY)  # nothing listens on port 9
-    store = VectorStore(ALIAS, client=client, embedder=FakeEmbedder())
+    store = VectorStore(ALIAS, client=client, embedder=FakeEmbedder(), sparse=FakeSparse())
     with pytest.raises(StoreError) as info:
         store.count()
     assert FAKE_KEY not in str(info.value) and FAKE_KEY not in repr(info.value)
@@ -215,7 +223,7 @@ def test_store_errors_redact_a_key_the_client_put_in_its_message(monkeypatch):
         def collection_exists(self, name):
             raise ValueError(f"bad request to https://xyz.cloud.qdrant.io:6333/collections with api-key: {FAKE_KEY}")
     with pytest.raises(StoreError) as info:
-        VectorStore(ALIAS, client=LeakyClient(), embedder=FakeEmbedder()).count()
+        VectorStore(ALIAS, client=LeakyClient(), embedder=FakeEmbedder(), sparse=FakeSparse()).count()
     assert FAKE_KEY not in str(info.value) and "cloud.qdrant.io" not in str(info.value)
 
 

@@ -220,7 +220,7 @@ class FakeStore:
     def __init__(self, hits):
         self.hits, self.calls = hits, 0
 
-    def query(self, question, k=20):
+    def query(self, question, k=20, mode="dense"):
         self.calls += 1
         return [dict(h) for h in self.hits]
 

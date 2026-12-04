@@ -76,8 +76,8 @@ All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/a
 ## How it works
 
 1. **Curate** (`src/curate.py`, `src/fulltext.py`, `src/scope_check.py`). Searches OpenAlex with 29 queries (open access or not), drops off-topic papers with keyword rules, scores the rest (40% citations, 35% study design, 25% journal) and cuts those below 0.65. An LLM (`gpt-oss-120b`) then labels each remaining paper in or out of scope; labels are cached, and a paper already in the library is never dropped by it, only listed for review. Walking best score first, papers are added until the library has 100. Each gets the best text available: the publisher's JATS XML from Europe PMC, else an open-access PDF (OpenAlex's links, then Unpaywall's), else the abstract. Full text comes first: an abstract-only paper enters only at a score of 0.85 or more, and if it was screened on its title alone, the gate and the LLM check run again on its PubMed abstract. Study design comes from a title that declares it, then PubMed publication types, then keywords. The title goes first because PubMed tags a narrative review in this library as a meta-analysis.
-2. **Ingest** (`src/ingest.py`, `src/jats.py`). Reads the publisher's structured full text (JATS XML from Europe PMC) when the paper has it, so sections, tables and references come labelled; otherwise reads the PDF, strips front matter and references and labels sections from headings; otherwise uses the abstract, and the UI marks those sources "abstract only". Then it packs whole paragraphs into chunks of up to 200 tokens that never cross a section (`src/chunking.py`): long paragraphs split at sentence ends, tables kept whole up to 450 tokens. Each chunk is embedded (`nomic-embed-text-v1.5` on FastEmbed) with its paper title and section, because "we found…" means little without them, and stored in Qdrant. Ingest is incremental: a fingerprint per paper (text source, text, chunking, embedder) means only new or changed papers are embedded and dropped papers deleted. `--rebuild` builds a new collection and switches the alias to it only when it is complete, so a failed run keeps the old index.
-3. **Retrieve** (`src/rag.py`, `src/rerank.py`). Vector search (exact, in Qdrant local mode) returns the 100 closest chunks, at most 4 per paper go on, and a cross-encoder (`ms-marco-MiniLM-L-6-v2` on FastEmbed) reranks up to 20. Vector search matches topic; the cross-encoder reads question and passage together, so it ranks passages that answer the question higher. Introductions rank lower, because they mostly describe other studies.
+2. **Ingest** (`src/ingest.py`, `src/jats.py`). Reads the publisher's structured full text (JATS XML from Europe PMC) when the paper has it, so sections, tables and references come labelled; otherwise reads the PDF, strips front matter and references and labels sections from headings; otherwise uses the abstract, and the UI marks those sources "abstract only". Then it packs whole paragraphs into chunks of up to 200 tokens that never cross a section (`src/chunking.py`): long paragraphs split at sentence ends, tables kept whole up to 450 tokens. Each chunk is embedded (`nomic-embed-text-v1.5` on FastEmbed) with its paper title and section, because "we found…" means little without them, and stored in Qdrant next to a BM25 keyword vector of the same text (FastEmbed `Qdrant/bm25`; Qdrant applies IDF). Ingest is incremental: a fingerprint per paper (text source, text, chunking, embedder, BM25 setup) means only new or changed papers are embedded and dropped papers deleted. `--rebuild` builds a new collection and switches the alias to it only when it is complete, so a failed run keeps the old index.
+3. **Retrieve** (`src/rag.py`, `src/rerank.py`). Vector search (exact, in Qdrant local mode; `SEARCH_MODE = "dense"`, the default; `bm25` and `hybrid` are switches, see below) returns the 100 closest chunks, at most 4 per paper go on, and a cross-encoder (`ms-marco-MiniLM-L-6-v2` on FastEmbed) reranks up to 20. Vector search matches topic; the cross-encoder reads question and passage together, so it ranks passages that answer the question higher. Introductions rank lower, because they mostly describe other studies.
 4. **Answer** (`src/prompts.py`, `src/llm.py`). The top 5 passages, at most 2 per paper, go to the model with a list of allowed citation IDs. Passages carry an ID and a section but no title, so there is no header to copy. With no passage above the threshold, the model isn't called.
 5. **Verify** (`src/rag.py`). Every cited ID is checked against the retrieved papers. IDs that weren't retrieved and author-style citations are flagged, and an answer that cites none of its sources gets a warning. This checks IDs, not whether the passage supports the claim.
 
@@ -99,6 +99,18 @@ Retrieval was identical across all four, one graded run each. With v1, `gpt-oss-
 
 **Chunking:** paragraph chunks of up to 200 tokens replaced 800/150-character windows: recall@5 0.883 vs 0.833 on the 60 tuning questions, 0.750 vs 0.700 on 20 held-out questions run once ([`chunking_results.md`](evals/retrieval/chunking_results.md)).
 
+**Search mode:** dense vs BM25-only vs hybrid (dense top 100 + BM25 top 100, Qdrant RRF), same per-paper cap, candidates and reranker, on the 60 tuning questions ([`hybrid_results.md`](evals/retrieval/hybrid_results.md)):
+
+| Mode | Pool recall@20 | Recall@5 | MRR | Final recall | Refused | ms/query |
+|---|---|---|---|---|---|---|
+| dense (default) | 0.950 | 0.883 | 0.656 | 0.717 | 7 | 492 |
+| bm25 | 0.717 | 0.617 | 0.500 | 0.517 | 8 | 810 |
+| hybrid | 0.900 | 0.850 | 0.635 | 0.683 | 7 | 756 |
+
+*Why dense.* The rule was: hybrid only if pool recall@20 rises by 0.05 or more with MRR not lower; it fell by 0.050 and MRR by 0.021. Most questions are written the way a gym-goer talks ("older folks", "speed of each rep", "cutting phase"), while papers say "older adults", "repetition duration", "caloric restriction": BM25 misses these synonyms (14 gold papers lost from its top 20, none gained), and in hybrid its list pushes 3 dense hits out of the top 20. The exact terms BM25 is good at (HIIT, RPE, BFR, reps in reserve, velocity) are already found by dense: on the 6 such questions, dense and hybrid both rank the gold paper 1st or 2nd after reranking (BM25-only loses R48, "velocity-based", to velocity-testing papers). On the real v2 set (26 questions, not counted) hybrid is slightly ahead (MRR 0.647 vs 0.630, 2 fewer refusals), and it costs ~260 ms more per question. Both vectors stay stored, so `SEARCH_MODE` switches without a re-ingest.
+
+Re-test at corpus v2 (~1,000–2,000 papers), where more papers share a topic and exact terms may matter more: `python -m src.ingest --rebuild && python -m src.eval_hybrid compare`.
+
 ## Project structure
 
 ```
@@ -111,8 +123,8 @@ src/fulltext.py          PMCID lookup (incl. Europe PMC by DOI), Europe PMC full
 src/jats.py              JATS XML → labelled sections
 src/ingest.py            XML, PDF or abstract text, section labels, chunks, fingerprints, incremental sync, --rebuild
 src/chunking.py          paragraph chunker (default): token cap, sentence overlap, tables whole up to 450 tokens
-src/embed.py             embedder (FastEmbed nomic-embed-text-v1.5, task prefixes)
-src/store.py             Qdrant store: points, payloads, alias switch, errors without keys
+src/embed.py             embedder (FastEmbed nomic-embed-text-v1.5, task prefixes) and BM25 sparse vectors
+src/store.py             Qdrant store: dense + BM25 vectors, dense/bm25/hybrid search, alias switch, errors without keys
 src/rerank.py            cross-encoder (FastEmbed)
 src/rag.py               retrieve, refuse, generate, validate citations
 src/eval_questions.py    retrieval-eval question sets: generated (LLM, cached), real set, gold review
@@ -120,11 +132,12 @@ src/eval_replace.py      retrieval eval: swaps generated questions about methods
 src/eval_v2.py           retrieval eval v2 sets: real R1–R50 + gold review, 20 new held-out questions
 src/eval_retrieval.py    retrieval eval: paper-level recall/MRR/nDCG, ablations, sweeps, rerankers
 src/eval_chunks.py       chunking comparison: paragraph-chunk collections vs 800/150-character chunks, same metrics
+src/eval_hybrid.py       search-mode comparison: dense vs BM25 vs hybrid, the decision rule, per-question changes
 src/prompts.py           prompts v1 to v5
 src/llm.py               OpenAI-compatible client
 src/redact.py            strips API keys from error text
 src/api.py               FastAPI: /ask, /health
-src/migrate.py           copy the local Qdrant index into a Qdrant server (no re-embedding)
+src/migrate.py           copy the local Qdrant index into a Qdrant server (dense + BM25 vectors, no re-embedding)
 Dockerfile               API image, models baked in
 docker-compose.yml       API + Qdrant server
 corpus/v1/               frozen corpus v1: manifest snapshot (metadata only) and how to rebuild it
@@ -146,6 +159,7 @@ tests/test_secrets.py    no key in errors, output, logs or tracked files
 tests/test_chunking.py   paragraph chunker rules (fake token counter)
 tests/test_eval_v2.py    v2 question sets: word-for-word check, tick parser, held-out filters, token log
 tests/test_eval_chunks.py chunking comparison: winner rule, v2 flag, held-out once
+tests/test_hybrid.py     search modes, BM25 vectors, dense-only collections, migration of sparse vectors, mode rule
 tests/test_store.py      Qdrant store, incremental ingest, --rebuild, embedder prefixes, reranker scores, key safety
 tests/test_api.py        API loads no models at import; /health needs only the store
 tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only
@@ -155,7 +169,7 @@ docs/                    configuration and API reference
 .github/workflows/       CI: pytest on every push and pull request
 ```
 
-Run `pytest` (430 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (513 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 

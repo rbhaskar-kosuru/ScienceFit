@@ -1,5 +1,6 @@
-"""Copy the local Qdrant index (data/qdrant/) into a Qdrant server: every point with its vector and payload, the
-same collection config and the COLLECTION alias. No re-embedding.
+"""Copy the local Qdrant index (data/qdrant/) into a Qdrant server: every point with its vectors (named dense + BM25
+sparse, or one unnamed dense vector in an older collection) and payload, the same collection config and the
+COLLECTION alias. No re-embedding.
 
     python -m src.migrate --to http://localhost:6333      # the docker compose Qdrant
 
@@ -8,7 +9,7 @@ upserted under their own IDs, points the source no longer has are deleted, and t
 
 The check afterwards: equal point counts, and for a sample of IDs equal payloads and equal vectors. A server
 normalises cosine vectors on insert, while local mode keeps them as written, so vectors are compared after
-normalising both (max abs difference).
+normalising both (max abs difference). Sparse (BM25) vectors are stored as written: they must match exactly.
 """
 import argparse
 import random
@@ -32,24 +33,51 @@ def resolve(client, name: str) -> str:
     return target or name
 
 
+class VectorConfig:
+    """A collection's vector setup: dense (one unnamed VectorParams, or name -> VectorParams) and sparse
+    (name -> SparseVectorParams, or none)."""
+
+    def __init__(self, params):
+        self.dense, self.sparse = params.vectors, params.sparse_vectors or {}
+
+    def describe(self) -> str:
+        dense = self.dense if isinstance(self.dense, dict) else {"": self.dense}
+        parts = [f"{name or 'unnamed'} {v.size}/{v.distance}" for name, v in sorted(dense.items())]
+        parts += [f"{name} sparse/{v.modifier}" for name, v in sorted(self.sparse.items())]
+        return ", ".join(parts)
+
+    def create_args(self) -> dict:
+        from qdrant_client import models
+        if isinstance(self.dense, dict):
+            dense = {n: models.VectorParams(size=v.size, distance=v.distance) for n, v in self.dense.items()}
+        else:
+            dense = models.VectorParams(size=self.dense.size, distance=self.dense.distance)
+        sparse = {n: models.SparseVectorParams(modifier=v.modifier) for n, v in self.sparse.items()}
+        return {"vectors_config": dense, **({"sparse_vectors_config": sparse} if sparse else {})}
+
+
+def ensure_collection(src, dst, collection: str) -> None:
+    """Create `collection` in `dst` with the source's vector config, or check an existing one matches."""
+    from qdrant_client import models
+    want = VectorConfig(src.get_collection(collection).config.params)
+    if dst.collection_exists(collection):
+        have = VectorConfig(dst.get_collection(collection).config.params)
+        if have.describe() != want.describe():
+            raise StoreError(f"Qdrant: {collection} exists in the target with a different vector config "
+                             f"({have.describe()} vs {want.describe()}); delete it first")
+        return
+    dst.create_collection(collection, **want.create_args())
+    for field, kind in (("paper", models.PayloadSchemaType.KEYWORD),
+                        ("chunk_index", models.PayloadSchemaType.INTEGER)):  # as VectorStore.create on a server
+        dst.create_payload_index(collection, field, field_schema=kind)
+
+
 @guarded("copying the collection")
 def copy_collection(src, dst, collection: str, batch: int = BATCH) -> dict:
     """Create `collection` in `dst` with the source's vector config (if missing), upsert every point, delete points
     the source doesn't have. Returns counts."""
     from qdrant_client import models
-    vectors = src.get_collection(collection).config.params.vectors
-    if dst.collection_exists(collection):
-        have = dst.get_collection(collection).config.params.vectors
-        if (have.size, have.distance) != (vectors.size, vectors.distance):
-            raise StoreError(f"Qdrant: {collection} exists in the target with a different vector config "
-                             f"({have.size}/{have.distance} vs {vectors.size}/{vectors.distance}); delete it first")
-    else:
-        dst.create_collection(collection, vectors_config=models.VectorParams(size=vectors.size,
-                                                                             distance=vectors.distance))
-        for field, kind in (("paper", models.PayloadSchemaType.KEYWORD),
-                            ("chunk_index", models.PayloadSchemaType.INTEGER)):  # as VectorStore.create on a server
-            dst.create_payload_index(collection, field, field_schema=kind)
-
+    ensure_collection(src, dst, collection)
     ids, offset = set(), None
     while True:
         points, offset = src.scroll(collection, limit=batch, offset=offset, with_vectors=True, with_payload=True)
@@ -88,6 +116,34 @@ def _unit(v) -> np.ndarray:
     return v / n if n else v
 
 
+def _named(vector) -> dict:
+    """A point's vectors as name -> vector ("" for an unnamed dense vector)."""
+    return vector if isinstance(vector, dict) else {"": vector}
+
+
+def _sparse_items(v) -> dict:
+    return dict(zip(v.indices, v.values))
+
+
+def vector_diff(a, b) -> float:
+    """Largest difference between two points' vectors: dense compared after normalising, sparse term by term. A
+    missing or extra vector name counts as infinite."""
+    a, b = _named(a), _named(b)
+    if set(a) != set(b):
+        return float("inf")
+    worst = 0.0
+    for name, va in a.items():
+        vb = b[name]
+        if hasattr(va, "indices"):
+            ta, tb = _sparse_items(va), _sparse_items(vb)
+            if set(ta) != set(tb):
+                return float("inf")
+            worst = max([worst, *(abs(ta[i] - tb[i]) for i in ta)])
+        else:
+            worst = max(worst, float(np.max(np.abs(_unit(va) - _unit(vb)))))
+    return worst
+
+
 @guarded("verifying the copy")
 def verify(src, dst, collection: str, alias: str, sample: int = SAMPLE, seed: int = 0) -> dict:
     """Counts, alias, and a random sample of points: payload equal, normalised vectors within TOLERANCE."""
@@ -103,7 +159,7 @@ def verify(src, dst, collection: str, alias: str, sample: int = SAMPLE, seed: in
     a = {str(p.id): p for p in src.retrieve(collection, picked, with_vectors=True, with_payload=True)}
     b = {str(p.id): p for p in dst.retrieve(collection, picked, with_vectors=True, with_payload=True)}
     payload_diff = [i for i in a if i not in b or a[i].payload != b[i].payload]
-    max_diff = max((float(np.max(np.abs(_unit(a[i].vector) - _unit(b[i].vector)))) for i in a if i in b), default=0.0)
+    max_diff = max((vector_diff(a[i].vector, b[i].vector) for i in a if i in b), default=0.0)
     ok = n_src == n_dst and alias_ok and not payload_diff and len(b) == len(a) and max_diff <= TOLERANCE
     return {"ok": ok, "source_points": n_src, "target_points": n_dst, "alias": alias_ok, "sampled": len(a),
             "payload_mismatches": len(payload_diff), "max_vector_diff": max_diff}
