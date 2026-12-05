@@ -73,6 +73,10 @@ CANDIDATE_PER_PAPER = 4 # max chunks per paper among the reranker candidates: a 
 CANDIDATE_K = 20        # vector-search candidates sent to the reranker
 TOP_K = 5               # max reranked chunks passed to the LLM
 MIN_RERANK_SCORE = 0.1  # 0-1; chunks below this are dropped, and if none pass the API refuses
+MIN_SEARCH_SCORE = None  # combined rule (dense only), None = off: when no chunk passes MIN_RERANK_SCORE but the
+# top cosine similarity reaches this, chunks above MIN_FALLBACK_RERANK go to the LLM anyway. Off: 0.75 (tuned on the
+# tuning set, corpus_v1__nomic-v1.5 para200) failed the LLM checks; see docs/configuration.md.
+MIN_FALLBACK_RERANK = 0.001  # relevance floor when that fallback fires: chunks below it are dropped, none left = refuse
 # Ranking uses the cross-encoder's raw logit (about -11 to +11); the 0-1 sigmoid is only for MIN_RERANK_SCORE.
 QUALITY_WEIGHT = 0.5    # logit bonus x curation score (0-1): breaks near-ties, can't override a clearly better match
 INTRO_PENALTY = 2.0     # logits subtracted from introduction chunks: they describe other studies
