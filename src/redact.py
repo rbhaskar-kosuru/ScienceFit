@@ -6,7 +6,7 @@ from urllib.parse import quote
 from . import config
 
 MASK = "***"
-KEY_SETTINGS = ("LLM_API_KEY", "OPENALEX_API_KEY", "QDRANT_API_KEY")  # config names that hold a key; add new ones here
+KEY_SETTINGS = ("LLM_API_KEY", "OPENALEX_API_KEY", "QDRANT_API_KEY", "API_SHARED_SECRET")  # config names that hold a key; add new ones here
 KEY_SHAPED = [
     (re.compile(r"(?<![A-Za-z0-9])(?:gsk_|sk-)[A-Za-z0-9_-]{8,}"), MASK),
     (re.compile(r"(\bBearer\s+)[^\s\"',}]+", re.I), rf"\1{MASK}"),

@@ -66,10 +66,10 @@ The question and the retrieved passages are then sent to that provider. Embeddin
 ```bash
 docker compose up -d --build                     # API + Qdrant server; both models are baked into the image
 python -m src.migrate --to http://localhost:6333 # once: copy data/qdrant/ into the server (venv, API stopped)
-curl localhost:8000/health                       # then POST /ask as usual
+curl localhost:8000/health                       # 200 when it can answer, 503 if the index is empty
 ```
 
-The API reads `.env` at run time (never baked in) and always uses the compose Qdrant. A localhost `LLM_BASE_URL` (Ollama) isn't reachable from the container. Native arm64 only for now. Details: [docs/configuration.md](docs/configuration.md#docker).
+Set `API_SHARED_SECRET` (host secret store) to require the `X-API-Secret` header on `/ask`; `CORS_ORIGINS` for browser callers ([docs/api.md](docs/api.md)). The API reads `.env` at run time (never baked in) and always uses the compose Qdrant. A localhost `LLM_BASE_URL` (Ollama) isn't reachable from the container. Native arm64 only for now. Details: [docs/configuration.md](docs/configuration.md#docker).
 
 All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/api.md](docs/api.md).
 
@@ -173,7 +173,7 @@ tests/test_hybrid.py     search modes, BM25 vectors, dense-only collections, mig
 tests/test_error_analysis.py  sealed set hash, evals/answer/ guard, trace writer, final list, review, labels
 tests/test_refusal.py    refusal rule (rerank + dense cutoff + floor), refusal question set, sweep rule and changes
 tests/test_store.py      Qdrant store, incremental ingest, --rebuild, embedder prefixes, reranker scores, key safety
-tests/test_api.py        API loads no models at import; /health needs only the store
+tests/test_api.py        API loads no models at import; /health 200/503; /ask secret; CORS
 tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only
 tests/test_docker.py     compose/Dockerfile/.dockerignore checks, migration on in-memory collections
 tests/test_retrieval_eval.py  retrieval-eval metrics, dedupe, anchors, gold-review parsing, B13 replacement
