@@ -113,6 +113,8 @@ Re-test at corpus v2 (~1,000–2,000 papers), where more papers share a topic an
 
 **Refusal threshold:** `MIN_RERANK_SCORE` stays 0.1 and the dense fallback (`MIN_SEARCH_SCORE` 0.75) stays off: the fallback refused all the right questions, but 2 of the 6 answers it added had unsupported claims ([`refusal_results.md`](evals/retrieval/refusal_results.md)).
 
+**Answer error analysis:** `python -m src.eval_answers reach | run | labels` traces ~25 real answers at production settings for hand labels, no grades ([docs/error_analysis.md](docs/error_analysis.md)); 30 fresh questions are sealed in `evals/answer/` until the answer eval.
+
 ## Project structure
 
 ```
@@ -137,6 +139,9 @@ src/eval_chunks.py       chunking comparison: paragraph-chunk collections vs 800
 src/eval_hybrid.py       search-mode comparison: dense vs BM25 vs hybrid, the decision rule, per-question changes
 src/eval_refusal.py      refusal-threshold sweep: good questions vs a refusal set, the rule, trade-off, candidate B
 src/eval_refusal_llm.py  LLM checks for a refusal setting: smoke at a cap, newly answered, uncovered, injection
+src/eval_answers.py      answer error analysis: reach (no LLM), one cached run with traces, labels read back
+src/answer_review.py     review file for the error analysis (evidence per question, empty Label: lines)
+src/trace.py             one trace per question: settings, chunk scores, answer, validator, tokens, latencies
 src/prompts.py           prompts v1 to v5
 src/llm.py               OpenAI-compatible client
 src/redact.py            strips API keys from error text
@@ -148,6 +153,7 @@ corpus/v1/               frozen corpus v1: manifest snapshot (metadata only) and
 evals/run_smoke.py       smoke eval
 evals/smoke.json         questions and expected papers
 evals/retrieval/         retrieval-eval questions, gold review and results (see its README)
+evals/answer/            sealed fresh questions for the answer eval (do not run; see its README)
 evals/archive/           saved answers from earlier runs (old auto-check; see its README)
 evals/runs/              outputs with paper passages (gitignored)
 tests/conftest.py        blanks .env settings, blocks the network, fake embedder, in-memory Qdrant
@@ -164,13 +170,14 @@ tests/test_chunking.py   paragraph chunker rules (fake token counter)
 tests/test_eval_v2.py    v2 question sets: word-for-word check, tick parser, held-out filters, token log
 tests/test_eval_chunks.py chunking comparison: winner rule, v2 flag, held-out once
 tests/test_hybrid.py     search modes, BM25 vectors, dense-only collections, migration of sparse vectors, mode rule
+tests/test_error_analysis.py  sealed set hash, evals/answer/ guard, trace writer, final list, review, labels
 tests/test_refusal.py    refusal rule (rerank + dense cutoff + floor), refusal question set, sweep rule and changes
 tests/test_store.py      Qdrant store, incremental ingest, --rebuild, embedder prefixes, reranker scores, key safety
 tests/test_api.py        API loads no models at import; /health needs only the store
 tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only
 tests/test_docker.py     compose/Dockerfile/.dockerignore checks, migration on in-memory collections
 tests/test_retrieval_eval.py  retrieval-eval metrics, dedupe, anchors, gold-review parsing, B13 replacement
-docs/                    configuration and API reference
+docs/                    configuration, API reference, error-analysis traces
 .github/workflows/       CI: pytest on every push and pull request
 ```
 
