@@ -44,13 +44,16 @@ class RAG:
     def retrieve(self, question: str, top_k: int = config.TOP_K) -> dict:
         """The search path ask() uses, every stage kept (the retrieval eval scores them): "pool" (vector search),
         "reranked" (the capped candidates, reranked, before the threshold and the top-k cut) and "hits" (what the
-        LLM gets). "refused": "off_topic", "no_relevant" (nothing above MIN_RERANK_SCORE) or None. Settings are read
-        at call time, so the eval can override them at run time."""
+        LLM gets). "refused": "off_topic", "no_relevant" or None. "no_relevant": nothing above MIN_RERANK_SCORE and,
+        if MIN_SEARCH_SCORE is set and the top search score reaches it, nothing above MIN_FALLBACK_RERANK either.
+        Settings are read at call time, so the eval can override them at run time."""
         if off_topic(question):
             return {"pool": [], "reranked": [], "hits": [], "refused": "off_topic"}
         pool = self.store.query(question, k=config.CANDIDATE_POOL, mode=config.SEARCH_MODE)
         reranked = self.rerank(question, select(pool, config.CANDIDATE_K, config.CANDIDATE_PER_PAPER))
         relevant = [h for h in reranked if h["relevance"] >= config.MIN_RERANK_SCORE]
+        if not relevant and close_match(pool):
+            relevant = [h for h in reranked if h["relevance"] >= config.MIN_FALLBACK_RERANK]
         hits = select(relevant, top_k, config.MAX_CHUNKS_PER_PAPER)
         return {"pool": pool, "reranked": reranked, "hits": hits, "refused": None if hits else "no_relevant"}
 
@@ -83,6 +86,14 @@ def select(hits: list[dict], top_k: int = config.TOP_K, per_paper: int = config.
             if len(chosen) == top_k:
                 break
     return chosen
+
+
+def close_match(pool: list[dict]) -> bool:
+    """Combined refusal rule: the top dense (cosine) score reaches MIN_SEARCH_SCORE. Off when it is None, and in the
+    bm25 / hybrid modes, whose scores are not cosine similarities."""
+    if config.MIN_SEARCH_SCORE is None or config.SEARCH_MODE != "dense" or not pool:
+        return False
+    return max(h.get("search_score") or 0.0 for h in pool) >= config.MIN_SEARCH_SCORE
 
 
 def off_topic(question: str) -> bool:

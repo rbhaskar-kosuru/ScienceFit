@@ -2,7 +2,7 @@
 import math
 
 import pytest
-from src import curate, ingest, manifest
+from src import config, curate, ingest, manifest
 from src.ingest import Chunker, PaperLoader
 from src.prompts import SYSTEM_PROMPT, build_prompt
 from src.rag import RAG, NO_EVIDENCE, select, validate_citations
@@ -530,7 +530,8 @@ def test_validate_citations_checks_paper_ids_in_parentheses():
     assert invented == ["currier_2026", "smith_2019"]
 
 
-def test_sources_list_each_chunks_section():
+def test_sources_list_each_chunks_section(monkeypatch):
+    monkeypatch.setattr(config, "MAX_CHUNKS_PER_PAPER", 2)  # two chunks of one paper
     rag = RAG(FakeStore([hit("a_2020", 0, section="results"), hit("a_2020", 3, section="introduction")]),
               FakeReranker([3.0, 2.0]), lambda s, p: "Yes [a_2020].")
     assert rag.ask("How many sets?")["sources"][0]["chunks"] == [

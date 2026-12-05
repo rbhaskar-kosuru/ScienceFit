@@ -278,7 +278,8 @@ def test_reranker_refuses_a_score_count_mismatch():
         Reranker(model=FakeCrossEncoder([1.0])).score("q", ["a", "b"])
 
 
-def test_rag_ranks_by_logit_and_thresholds_on_the_sigmoid(mem_store):
+def test_rag_ranks_by_logit_and_thresholds_on_the_sigmoid(mem_store, monkeypatch):
+    monkeypatch.setattr(config, "MIN_SEARCH_SCORE", None)  # the rerank cutoff alone; the fallback has its own tests
     store = mem_store()
     for pid in ("on_2020", "off_2021", "edge_2022"):
         store.add(pid, [f"text of {pid}"], {"title": pid, "score": 0.5})

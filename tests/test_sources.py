@@ -59,7 +59,8 @@ def test_missing_design_or_flag_is_primary_without_passage_flag():
     assert src["chunks"] == [{"index": 0, "section": "unknown", "secondhand": False}]
 
 
-def test_labels_are_per_paper_and_chunks_carry_their_flag():
+def test_labels_are_per_paper_and_chunks_carry_their_flag(monkeypatch):
+    monkeypatch.setattr(config, "MAX_CHUNKS_PER_PAPER", 2)  # two chunks of b_2021
     res = ask(hit("a_2020", 0, design="narrative_review", secondhand=True),
               hit("b_2021", 4, design="rct", section="discussion", secondhand=True),
               hit("b_2021", 2, design="rct", section="results", secondhand=False))

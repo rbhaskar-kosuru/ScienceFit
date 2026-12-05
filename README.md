@@ -111,6 +111,8 @@ Retrieval was identical across all four, one graded run each. With v1, `gpt-oss-
 
 Re-test at corpus v2 (~1,000–2,000 papers), where more papers share a topic and exact terms may matter more: `python -m src.ingest --rebuild && python -m src.eval_hybrid compare`.
 
+**Refusal threshold:** `MIN_RERANK_SCORE` stays 0.1 and the dense fallback (`MIN_SEARCH_SCORE` 0.75) stays off: the fallback refused all the right questions, but 2 of the 6 answers it added had unsupported claims ([`refusal_results.md`](evals/retrieval/refusal_results.md)).
+
 ## Project structure
 
 ```
@@ -133,6 +135,8 @@ src/eval_v2.py           retrieval eval v2 sets: real R1–R50 + gold review, 20
 src/eval_retrieval.py    retrieval eval: paper-level recall/MRR/nDCG, ablations, sweeps, rerankers
 src/eval_chunks.py       chunking comparison: paragraph-chunk collections vs 800/150-character chunks, same metrics
 src/eval_hybrid.py       search-mode comparison: dense vs BM25 vs hybrid, the decision rule, per-question changes
+src/eval_refusal.py      refusal-threshold sweep: good questions vs a refusal set, the rule, trade-off, candidate B
+src/eval_refusal_llm.py  LLM checks for a refusal setting: smoke at a cap, newly answered, uncovered, injection
 src/prompts.py           prompts v1 to v5
 src/llm.py               OpenAI-compatible client
 src/redact.py            strips API keys from error text
@@ -160,6 +164,7 @@ tests/test_chunking.py   paragraph chunker rules (fake token counter)
 tests/test_eval_v2.py    v2 question sets: word-for-word check, tick parser, held-out filters, token log
 tests/test_eval_chunks.py chunking comparison: winner rule, v2 flag, held-out once
 tests/test_hybrid.py     search modes, BM25 vectors, dense-only collections, migration of sparse vectors, mode rule
+tests/test_refusal.py    refusal rule (rerank + dense cutoff + floor), refusal question set, sweep rule and changes
 tests/test_store.py      Qdrant store, incremental ingest, --rebuild, embedder prefixes, reranker scores, key safety
 tests/test_api.py        API loads no models at import; /health needs only the store
 tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only
@@ -169,7 +174,7 @@ docs/                    configuration and API reference
 .github/workflows/       CI: pytest on every push and pull request
 ```
 
-Run `pytest` (513 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (538 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 
