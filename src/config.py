@@ -27,6 +27,11 @@ try:
     LLM_EXTRA_PARAMS = json.loads(os.getenv("LLM_EXTRA_PARAMS") or "{}")  # provider-only request fields, as JSON
 except ValueError:
     raise ValueError("LLM_EXTRA_PARAMS in .env is not valid JSON") from None  # the original error holds the value
+# API guard (src/api.py). API_SHARED_SECRET is a key: set it in the host's secret store, never in a committed file.
+# Set → /ask needs header X-API-Secret; blank → /ask is open (local dev). /health is always open.
+API_SHARED_SECRET = os.getenv("API_SHARED_SECRET") or ""
+# Browser origins allowed to call the API, comma-separated. Blank → no CORS headers (no cross-origin browser calls).
+CORS_ORIGINS = [o.strip() for o in (os.getenv("CORS_ORIGINS") or "").split(",") if o.strip()]
 LLM_TIMEOUT = 180          # seconds per request
 LLM_MAX_RETRIES = 5        # on HTTP 429/5xx
 LLM_MAX_RETRY_WAIT = 60    # seconds; a longer Retry-After (e.g. daily quota used up) fails straight away

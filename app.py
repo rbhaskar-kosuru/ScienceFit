@@ -1,5 +1,11 @@
+import os
+from pathlib import Path
+
 import requests
 import streamlit as st
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parent / ".env")  # set variables win over .env
 
 API_URL = st.sidebar.text_input("API URL", "http://localhost:8000/ask")
 TOP_K = st.sidebar.slider("Max excerpts sent to LLM", 1, 10, 5)
@@ -8,9 +14,15 @@ st.title("ScienceFit")
 st.caption("Research-backed answers on resistance training.")
 
 
+def auth_headers() -> dict:
+    """The API's shared secret, when this environment has one (API_SHARED_SECRET); never shown in the UI."""
+    secret = os.getenv("API_SHARED_SECRET") or ""
+    return {"X-API-Secret": secret} if secret else {}
+
+
 def ask(question: str) -> dict:
     try:
-        r = requests.post(API_URL, json={"question": question, "top_k": TOP_K}, timeout=180)
+        r = requests.post(API_URL, json={"question": question, "top_k": TOP_K}, headers=auth_headers(), timeout=180)
         r.raise_for_status()
         return r.json()
     except requests.RequestException as e:  # not str(e): it holds the URL

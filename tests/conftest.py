@@ -6,7 +6,8 @@ import socket
 import pytest
 
 BLANKED = ("LLM_BASE_URL", "LLM_MODEL", "LLM_PROMPT_VERSION", "LLM_API_KEY", "LLM_EXTRA_PARAMS",
-           "OPENALEX_API_KEY", "OPENALEX_MAILTO", "QDRANT_URL", "QDRANT_API_KEY")
+           "OPENALEX_API_KEY", "OPENALEX_MAILTO", "QDRANT_URL", "QDRANT_API_KEY",
+           "API_SHARED_SECRET", "CORS_ORIGINS")
 for name in BLANKED:
     os.environ[name] = ""
 

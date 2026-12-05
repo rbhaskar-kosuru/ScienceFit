@@ -28,6 +28,8 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 | `QDRANT_DIR`       | `data/qdrant/`                         | Qdrant local mode, on disk (gitignored); one process at a time |
 | `QDRANT_URL`       | empty                                  | `.env`; a Qdrant server or Qdrant Cloud instead of local mode; `docker-compose.yml` sets `http://qdrant:6333` |
 | `QDRANT_API_KEY`   | empty                                  | `.env`; with `QDRANT_URL`, sent in a header     |
+| `API_SHARED_SECRET` | empty                                 | Host secret store (or `.env` locally); set → `POST /ask` needs header `X-API-Secret` (else 401); blank → open. `/health` always open. A key: never committed or logged |
+| `CORS_ORIGINS`     | empty                                  | Comma-separated browser origins; blank → no CORS middleware; set → those origins, `GET, POST`, headers `X-API-Secret` + `Content-Type`, no credentials |
 | `CORPUS`           | `corpus_v1`                            | Bumped when the chunk schema changes; corpus v1 is frozen in `corpus/v1/` |
 | `COLLECTION`       | `corpus_v1__nomic-v1.5`                | Corpus + embedder; an alias that `ingest --rebuild` points at each new build |
 | `CHUNKER`          | `paragraph`                            | `paragraph` = `src/chunking.py` (default: won the chunking comparison, `evals/retrieval/chunking_results.md`); `chars` = `CHUNK_SIZE` windows, the old default. A chunker or size other than the default goes into its own alias (`python -m src.ingest --chunker chars` → `corpus_v1__nomic-v1.5__chars`, `--tokens 350` → `__para350`) |
@@ -102,7 +104,7 @@ The LLM sees each chunk as `<excerpt id="grgic_2021" section="discussion">…</e
 
 ## API keys
 
-Keys live only in `.env` (gitignored) and are sent in `Authorization` headers, never in URLs. `LLM_API_KEY` is never sent to `localhost`, `127.0.0.1` or `::1`. Errors and logs name the service and the status code or error type, never the request URL or headers; `src/redact.py` strips keys from error text that could hold one. `tests/test_secrets.py` forces failures in every client with fake keys, checks messages, output and logs, and scans the repo for key-shaped strings. Tests blank the real keys and block the network.
+Keys live only in `.env` (gitignored) and are sent in `Authorization` headers, never in URLs. `LLM_API_KEY` is never sent to `localhost`, `127.0.0.1` or `::1`. Errors and logs name the service and the status code or error type, never the request URL or headers; `src/redact.py` strips keys (and `API_SHARED_SECRET`) from error text that could hold one. `tests/test_secrets.py` forces failures in every client with fake keys, checks messages, output and logs, and scans the repo for key-shaped strings. Tests blank the real keys and block the network.
 
 ## Curate
 
@@ -225,7 +227,7 @@ python -m src.migrate --to http://localhost:6333  # first run only, from the ven
 docker compose down                               # keeps the qdrant_storage volume
 ```
 
-- **Image.** `python:3.13.x-slim` (CI's Python), `requirements.txt` as is (Streamlit and pytest included for now), non-root user, `uvicorn` on port 8000, `HEALTHCHECK` on `/health` with Python (slim has no curl). Both FastEmbed models are downloaded at build time into `/opt/models` (`FASTEMBED_CACHE_DIR`) and `HF_HUB_OFFLINE=1` is set, so a container never downloads a model: a missing one fails instead. Native build only (arm64 on Apple silicon); `--platform linux/amd64` comes with the deploy PR.
+- **Image.** `python:3.13.x-slim` (CI's Python), `requirements.txt` as is (Streamlit and pytest included for now), non-root user, `uvicorn` on port 8000, `HEALTHCHECK` on `/health` with Python (slim has no curl): `/health` returns 503 on an empty or unreachable index, so the container is unhealthy until the collection is migrated in. Both FastEmbed models are downloaded at build time into `/opt/models` (`FASTEMBED_CACHE_DIR`) and `HF_HUB_OFFLINE=1` is set, so a container never downloads a model: a missing one fails instead. Native build only (arm64 on Apple silicon); `--platform linux/amd64` comes with the deploy PR.
 - **What stays out.** `.dockerignore` excludes `.env` (keeps `.env.example`), `data/` (paper text and the local index), `.cache/`, `evals/runs/`, `handoff/`, `.git`, `.venv`. Keys never enter the image or the compose file.
 - **Settings.** The `api` service reads `.env` at run time (`env_file`, optional). Compose sets `QDRANT_URL=http://qdrant:6333` and a blank `QDRANT_API_KEY`, overriding `.env`, so the container always uses the compose Qdrant and never sends a cloud key to it. Outside Docker, blank `QDRANT_URL` still means local mode in `data/qdrant/` (dev and CI). A localhost `LLM_BASE_URL` (Ollama) points at the container itself: use a hosted LLM, or `http://host.docker.internal:11434/v1` on Docker Desktop.
 - **Ports.** Both are published on `127.0.0.1` only: 8000 (API) and 6333 (Qdrant, for the migration and checks).

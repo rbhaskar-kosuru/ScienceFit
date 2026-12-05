@@ -207,6 +207,23 @@ def test_ui_shows_no_request_details(monkeypatch, outcome, shown):
     assert_clean(text)
 
 
+@pytest.mark.parametrize("secret", ["", "test-shared-secret-789"])
+def test_ui_sends_the_shared_secret_header_only_when_set_and_never_shows_it(monkeypatch, secret):
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setenv("API_SHARED_SECRET", secret)  # app.py reads its own environment, not src.config
+    sent = []
+
+    def capture(*args, headers=None, **kwargs):
+        sent.append(headers)
+        return LeakyResponse(401)
+    monkeypatch.setattr(requests, "post", capture)
+    app = AppTest.from_file(str(config.ROOT / "app.py"), default_timeout=20).run()
+    app.chat_input[0].set_value("How many sets?").run()
+    text = " ".join(m.value for m in app.markdown)
+    assert sent == [{"X-API-Secret": secret} if secret else {}]
+    assert "API error: HTTP 401" in text and (not secret or secret not in text)
+
+
 def test_bad_extra_params_do_not_echo_their_value():
     run = subprocess.run([sys.executable, "-c", "import src.config"], cwd=config.ROOT, capture_output=True, text=True,
                          env={**os.environ, "LLM_EXTRA_PARAMS": f"{{api_key: {LLM_KEY}"})
@@ -216,11 +233,11 @@ def test_bad_extra_params_do_not_echo_their_value():
 
 def test_tests_never_hold_real_keys_and_every_key_setting_is_known_to_redact():
     out = subprocess.check_output(
-        [sys.executable, "-c", "import src.config as c; print([n for n in dir(c) if n.endswith('_API_KEY')], "
-         "any(getattr(c, n) for n in dir(c) if n.endswith('_API_KEY')))"], cwd=config.ROOT, text=True)
+        [sys.executable, "-c", "import src.config as c; print([n for n in dir(c) if n.endswith(('_API_KEY', '_SECRET'))], "
+         "any(getattr(c, n) for n in dir(c) if n.endswith(('_API_KEY', '_SECRET'))))"], cwd=config.ROOT, text=True)
     assert out.split("] ")[1].strip() == "False"  # conftest blanked them before .env could load
     assert set(KEY_SETTINGS) <= set(BLANKED)  # whatever .env holds
-    assert sorted(KEY_SETTINGS) == sorted(n for n in dir(config) if n.endswith("_API_KEY"))
+    assert sorted(KEY_SETTINGS) == sorted(n for n in dir(config) if n.endswith(("_API_KEY", "_SECRET")))
 
 
 # --- Redaction ---
@@ -249,7 +266,7 @@ def test_redact_handles_url_encoded_and_extra_keys_and_blank_settings(monkeypatc
 # --- Repo scan ---
 
 SCAN = [re.compile(r"(?<![A-Za-z0-9])gsk_[A-Za-z0-9]{20,}"), re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}"),
-        re.compile(r"api_?key[\"']?\s*[=:]\s*[\"']?(?P<value>[A-Za-z0-9_-]{12,})", re.I)]
+        re.compile(r"(?:api_?key|secret)[\"']?\s*[=:]\s*[\"']?(?P<value>[A-Za-z0-9_-]{12,})", re.I)]
 PLACEHOLDER = re.compile(r"(?:test|fake|your|example)[-_]", re.I)
 
 
@@ -264,9 +281,12 @@ def key_shaped(line):
 
 def test_scan_finds_planted_keys_and_accepts_placeholders():
     assert all(map(key_shaped, ["x=" + "gsk_" + "a" * 24, "sk-" + "b" * 24, "LLM_API_" + "KEY=" + "abc123" * 4,
+                                "API_SHARED_" + "SECRET=" + "q7Rt" * 5, '"X-API-' + 'Secret": "' + "Zx9" * 6 + '"',
                                 '"api_' + 'key": "' + "Zx9" * 6 + '"']))
     assert not any(map(key_shaped, ["LLM_API_KEY=", "LLM_API_KEY=your-key", "api_key=test-openalex-key-123",
-                                    "api_key=config.OPENALEX_API_KEY", "risk-adjusted-training-volume-load"]))
+                                    "api_key=config.OPENALEX_API_KEY", "risk-adjusted-training-volume-load",
+                                    "API_SHARED_SECRET=", "SECRET = \"test-shared-secret-789\"",
+                                    '"X-API-Secret": config.API_SHARED_SECRET']))
 
 
 def test_no_tracked_file_contains_a_key():
@@ -284,5 +304,5 @@ def test_no_tracked_file_contains_a_key():
 
 def test_env_example_has_no_key_values():
     lines = (config.ROOT / ".env.example").read_text().splitlines()
-    values = [line.split("=", 1)[1].strip() for line in lines if re.match(r"#?\s*\w*API_KEY=", line)]
+    values = [line.split("=", 1)[1].strip() for line in lines if re.match(r"#?\s*\w*(?:API_KEY|SECRET)=", line)]
     assert len(values) == len(KEY_SETTINGS) and all(v == "" or PLACEHOLDER.match(v) for v in values)

@@ -12,16 +12,23 @@ curl http://localhost:8000/health
 
 ```json
 {"status": "ok", "store": "qdrant (local)", "collection": "corpus_v1__nomic-v1.5", "chunks": 6160,
- "embedder": "nomic-ai/nomic-embed-text-v1.5", "reranker": "Xenova/ms-marco-MiniLM-L-6-v2", "llm": "llama3.2:3b"}
+ "embedder": "nomic-ai/nomic-embed-text-v1.5", "reranker": "Xenova/ms-marco-MiniLM-L-6-v2", "llm": "llama3.2:3b",
+ "prompt_version": "v1"}
 ```
 
-`status` is `ok` when the index isn't empty, else `degraded`; if the store can't be read, `chunks` is 0 and `error` says what failed (never the key). The LLM is not checked, and `/health` loads no model: it only counts the index. Ollama isn't needed for embeddings.
+`status` is `ok` (HTTP **200**) when the index isn't empty, else `degraded` (HTTP **503**, same body), so host health checks see an API that can't answer; if the store can't be read, `chunks` is 0 and `error` says what failed (never the URL or key). `llm` + `prompt_version` show the model and prompt pair. `/health` is always open (no secret). The LLM is not checked, and `/health` loads no model: it only counts the index. Ollama isn't needed for embeddings.
+
+## Access: shared secret and CORS
+
+- **Shared secret.** With `API_SHARED_SECRET` set, `POST /ask` needs the header `X-API-Secret: <your-secret>`; a missing or wrong value gets **401** `{"detail": "unauthorized"}` (the same reply either way; checked before the body). Blank (default) → `/ask` is open, for local dev. Set the value in the host's secret store, never in a committed file. Streamlit (`app.py`) sends the header when `API_SHARED_SECRET` is set in its own environment (or its `.env`).
+- **CORS.** `CORS_ORIGINS` blank (default) → no CORS middleware: browsers on other sites can't call the API (server-side callers aren't affected). Set (comma-separated) → exactly those origins, methods `GET, POST`, headers `X-API-Secret` and `Content-Type`, no credentials.
 
 ## POST /ask
 
 ```bash
 curl -X POST http://localhost:8000/ask \
   -H "Content-Type: application/json" \
+  -H "X-API-Secret: <your-secret>" \
   -d '{"question": "optimal reps for hypertrophy?", "top_k": 5}'
 ```
 
@@ -30,7 +37,7 @@ curl -X POST http://localhost:8000/ask \
 | `question` | string | Required, not empty |
 | `top_k` | int, 1 to 10 | Most passages sent to the LLM; default `TOP_K` (5) |
 
-Invalid requests get 422. If the LLM fails after its retries, the response is 500.
+Without the right secret (when one is set) the response is 401. Invalid requests get 422. If the LLM fails after its retries, the response is 500.
 
 ```json
 {
