@@ -2,7 +2,7 @@
 
 Start it with `uvicorn src.api:app` (add `--reload` while developing). Stop it before ingesting: Qdrant local mode (`data/qdrant/`) allows one process at a time, so an ingest started while the API runs stops with an error. Start it again afterwards. With a Qdrant server (`QDRANT_URL`), the API can keep running.
 
-The API starts without loading models. The embedder and reranker (FastEmbed, ONNX) load on the first `/ask`, so that request is slower (and downloads 610 MB of models the first time); later requests reuse them.
+At startup the API loads the embedder and reranker (FastEmbed, ONNX) in a background thread, so the first `/ask` doesn't pay for them; outside Docker the first start also downloads 610 MB of models. Until they are loaded `/health` says `loading` (503). An `/ask` that arrives during loading waits up to `MODEL_READY_WAIT` (60 s) and then answers, or gets **503** `{"detail": "models not ready"}`. Importing `src.api` loads nothing.
 
 ## GET /health
 
@@ -16,7 +16,7 @@ curl http://localhost:8000/health
  "prompt_version": "v1"}
 ```
 
-`status` is `ok` (HTTP **200**) when the index isn't empty, else `degraded` (HTTP **503**, same body), so host health checks see an API that can't answer; if the store can't be read, `chunks` is 0 and `error` says what failed (never the URL or key). `llm` + `prompt_version` show the model and prompt pair. `/health` is always open (no secret). The LLM is not checked, and `/health` loads no model: it only counts the index. Ollama isn't needed for embeddings.
+`status` is `ok` (HTTP **200**) when the models are loaded and the index isn't empty. Otherwise HTTP **503** with the same body: `loading` while the startup thread loads the models; `degraded` on an empty index, an unreadable store (`chunks` 0) or a failed model load. `error` says what failed (`model loading failed: …` for the models; never the URL or key); a failed load is also logged, and the process keeps running so the host sees the 503. `llm` + `prompt_version` show the model and prompt pair. `/health` is always open (no secret). The LLM is not checked, and `/health` itself loads no model. Ollama isn't needed for embeddings.
 
 ## Access: shared secret and CORS
 
@@ -37,7 +37,7 @@ curl -X POST http://localhost:8000/ask \
 | `question` | string | Required, not empty |
 | `top_k` | int, 1 to 10 | Most passages sent to the LLM; default `TOP_K` (5) |
 
-Without the right secret (when one is set) the response is 401. Invalid requests get 422. If the LLM fails after its retries, the response is 500.
+Without the right secret (when one is set) the response is 401 (checked before waiting for the models). While the models aren't ready after `MODEL_READY_WAIT`, or after a failed load, it is 503. Invalid requests get 422. If the LLM fails after its retries, the response is 500.
 
 ```json
 {

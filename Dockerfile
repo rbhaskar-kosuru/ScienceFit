@@ -1,4 +1,6 @@
-# ScienceFit API. Native build (arm64 on Apple silicon); amd64 comes with the deploy PR.
+# ScienceFit API. Builds natively (arm64 on Apple silicon) and for the host:
+#   docker buildx build --platform linux/amd64 -t sciencefit-api:amd64 .
+# Runtime dependencies only (requirements.txt); dev tools are in requirements-dev.txt.
 # Python matches CI (.github/workflows/tests.yml: 3.13), pinned to a patch release.
 FROM python:3.13.18-slim
 
@@ -31,6 +33,8 @@ ENV HF_HUB_OFFLINE=1
 COPY --chown=app:app src/ src/
 
 EXPOSE 8000
-HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+# The API loads its models at startup: /health is 503 "loading" until then. Measured start → 200: 7 s native arm64,
+# 31 s amd64 emulated on a Mac; 60 s leaves room on a slower host CPU.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=3 \
     CMD ["python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
 CMD ["uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000"]

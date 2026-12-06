@@ -60,6 +60,39 @@ def test_dockerfile_matches_ci_python_bakes_models_and_runs_as_non_root():
     assert ".env" not in re.sub(r"#.*", "", text)  # never copied in
 
 
+def pins(path):
+    """Package names pinned in a requirements file (comments and -r lines skipped)."""
+    lines = [re.sub(r"#.*", "", line).strip() for line in (ROOT / path).read_text().splitlines()]
+    return {line.split("==")[0].lower() for line in lines if "==" in line}
+
+
+def test_runtime_requirements_hold_only_what_the_api_needs():
+    assert pins("requirements.txt") == {"qdrant-client", "fastembed", "numpy", "fastapi", "uvicorn", "pydantic",
+                                        "requests", "python-dotenv"}
+
+
+def test_dev_requirements_include_runtime_and_the_rest_with_no_overlap():
+    dev = (ROOT / "requirements-dev.txt").read_text()
+    assert re.search(r"^-r requirements\.txt$", dev, re.M)
+    assert {"pypdf", "streamlit", "pytest", "httpx", "pyyaml"} <= pins("requirements-dev.txt")
+    assert not pins("requirements.txt") & pins("requirements-dev.txt")
+
+
+def test_dockerfile_installs_runtime_only_and_ci_installs_dev_and_checks():
+    text = (ROOT / "Dockerfile").read_text()
+    assert "pip install -r requirements.txt" in text and "requirements-dev" not in re.sub(r"#.*", "", text)
+    steps = yaml.safe_load((ROOT / ".github" / "workflows" / "tests.yml").read_text())["jobs"]["pytest"]["steps"]
+    setup = next(s for s in steps if s.get("uses", "").startswith("actions/setup-python"))
+    assert set(setup["with"]["cache-dependency-path"].split()) == {"requirements.txt", "requirements-dev.txt"}
+    install = next(s["run"] for s in steps if s.get("name") == "Install dependencies")
+    assert "pip install -r requirements-dev.txt" in install and "pip check" in install
+
+
+def test_healthcheck_start_period_covers_startup_model_loading():
+    period = re.search(r"HEALTHCHECK .*--start-period=(\d+)s", (ROOT / "Dockerfile").read_text())
+    assert period and int(period.group(1)) >= 60
+
+
 # --- migration ---
 
 

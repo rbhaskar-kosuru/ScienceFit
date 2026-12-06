@@ -1,0 +1,7 @@
+# Everything else: curate/ingest, the Streamlit app, tests. `pip install -r requirements-dev.txt` for local work and CI.
+-r requirements.txt
+pypdf==6.14.2  # src/ingest.py PDF fallback (imported only when a PDF is read)
+streamlit==1.59.0
+pytest==9.2.0
+httpx==0.28.1  # FastAPI's TestClient
+pyyaml==6.0.3  # tests/test_workflows.py, tests/test_docker.py (also pulled in by huggingface_hub)

@@ -43,6 +43,17 @@ class WordTokens:
 
 
 @pytest.fixture(autouse=True)
+def no_real_models_at_api_startup(monkeypatch):
+    """A test that runs the API lifespan (`with TestClient(api.app)`) must swap api.build_rag for a fake: the real
+    one would load the embedder and reranker."""
+    from src import api
+
+    def real_models():
+        raise AssertionError("tests must not load real models: monkeypatch src.api.build_rag")
+    monkeypatch.setattr(api, "build_rag", real_models)
+
+
+@pytest.fixture(autouse=True)
 def no_tokenizer_files(monkeypatch):
     from src import chunking
     monkeypatch.setattr(chunking, "MiniLMTokens", WordTokens)

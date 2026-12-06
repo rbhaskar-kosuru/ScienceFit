@@ -38,7 +38,7 @@ You need Python (developed on 3.13). Embeddings and reranking run in-process, so
 ```bash
 git clone https://github.com/rbhaskar-kosuru/ScienceFit.git && cd ScienceFit
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # dev: runtime (requirements.txt) + ingest, Streamlit, tests
 ollama pull llama3.2:3b   # only for the local LLM
 
 python -m src.curate      # find papers, check scope, fetch the best text for each
@@ -48,7 +48,7 @@ uvicorn src.api:app       # terminal 1 (stop it before the next ingest: local Qd
 streamlit run app.py      # terminal 2 (same venv)
 ```
 
-One curate run fills the library to 100 papers (`CURATE_TARGET_TOTAL`). The LLM scope check uses the LLM in `.env`; with none set, it asks your local Ollama model, which hasn't been validated for it. Search results change over time, so your library will differ from mine. The first ingest downloads the embedder and the first question the reranker from Hugging Face (610 MB in all, into `.cache/fastembed/`); models load on first use, not at API start. No `.env` is needed for a local run.
+One curate run fills the library to 100 papers (`CURATE_TARGET_TOTAL`). The LLM scope check uses the LLM in `.env`; with none set, it asks your local Ollama model, which hasn't been validated for it. Search results change over time, so your library will differ from mine. The first ingest downloads the embedder and the first API start the reranker from Hugging Face (610 MB in all, into `.cache/fastembed/`); the API loads both at startup (`/health` says `loading`, 503, until they are ready). No `.env` is needed for a local run.
 
 To use a hosted model, put this in `.env` (see `.env.example`) and restart the API:
 
@@ -66,10 +66,10 @@ The question and the retrieved passages are then sent to that provider. Embeddin
 ```bash
 docker compose up -d --build                     # API + Qdrant server; both models are baked into the image
 python -m src.migrate --to http://localhost:6333 # once: copy data/qdrant/ into the server (venv, API stopped)
-curl localhost:8000/health                       # 200 when it can answer, 503 if the index is empty
+curl localhost:8000/health                       # 200 when it can answer; 503 while models load or if the index is empty
 ```
 
-Set `API_SHARED_SECRET` (host secret store) to require the `X-API-Secret` header on `/ask`; `CORS_ORIGINS` for browser callers ([docs/api.md](docs/api.md)). The API reads `.env` at run time (never baked in) and always uses the compose Qdrant. A localhost `LLM_BASE_URL` (Ollama) isn't reachable from the container. Native arm64 only for now. Details: [docs/configuration.md](docs/configuration.md#docker).
+Set `API_SHARED_SECRET` (host secret store) to require the `X-API-Secret` header on `/ask`; `CORS_ORIGINS` for browser callers ([docs/api.md](docs/api.md)). The API reads `.env` at run time (never baked in) and always uses the compose Qdrant. A localhost `LLM_BASE_URL` (Ollama) isn't reachable from the container. The image installs runtime dependencies only; `docker buildx build --platform linux/amd64 .` builds it for the host. Details: [docs/configuration.md](docs/configuration.md#docker).
 
 All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/api.md](docs/api.md).
 
@@ -173,15 +173,15 @@ tests/test_hybrid.py     search modes, BM25 vectors, dense-only collections, mig
 tests/test_error_analysis.py  sealed set hash, evals/answer/ guard, trace writer, final list, review, labels
 tests/test_refusal.py    refusal rule (rerank + dense cutoff + floor), refusal question set, sweep rule and changes
 tests/test_store.py      Qdrant store, incremental ingest, --rebuild, embedder prefixes, reranker scores, key safety
-tests/test_api.py        API loads no models at import; /health 200/503; /ask secret; CORS
+tests/test_api.py        API loads no models at import; startup loading (fakes); /health 200/503/loading; /ask secret; CORS
 tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only
-tests/test_docker.py     compose/Dockerfile/.dockerignore checks, migration on in-memory collections
+tests/test_docker.py     compose/Dockerfile/.dockerignore checks, requirements split, migration on in-memory collections
 tests/test_retrieval_eval.py  retrieval-eval metrics, dedupe, anchors, gold-review parsing, B13 replacement
 docs/                    configuration, API reference, error-analysis traces
 .github/workflows/       CI: pytest on every push and pull request
 ```
 
-Run `pytest` (538 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (589 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 

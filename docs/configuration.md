@@ -30,6 +30,7 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 | `QDRANT_API_KEY`   | empty                                  | `.env`; with `QDRANT_URL`, sent in a header     |
 | `API_SHARED_SECRET` | empty                                 | Host secret store (or `.env` locally); set → `POST /ask` needs header `X-API-Secret` (else 401); blank → open. `/health` always open. A key: never committed or logged |
 | `CORS_ORIGINS`     | empty                                  | Comma-separated browser origins; blank → no CORS middleware; set → those origins, `GET, POST`, headers `X-API-Secret` + `Content-Type`, no credentials |
+| `MODEL_READY_WAIT` | 60                                     | Seconds an `/ask` waits for the startup model load before a 503 (a container woken from sleep answers its first request) |
 | `CORPUS`           | `corpus_v1`                            | Bumped when the chunk schema changes; corpus v1 is frozen in `corpus/v1/` |
 | `COLLECTION`       | `corpus_v1__nomic-v1.5`                | Corpus + embedder; an alias that `ingest --rebuild` points at each new build |
 | `CHUNKER`          | `paragraph`                            | `paragraph` = `src/chunking.py` (default: won the chunking comparison, `evals/retrieval/chunking_results.md`); `chars` = `CHUNK_SIZE` windows, the old default. A chunker or size other than the default goes into its own alias (`python -m src.ingest --chunker chars` → `corpus_v1__nomic-v1.5__chars`, `--tokens 350` → `__para350`) |
@@ -227,7 +228,19 @@ python -m src.migrate --to http://localhost:6333  # first run only, from the ven
 docker compose down                               # keeps the qdrant_storage volume
 ```
 
-- **Image.** `python:3.13.x-slim` (CI's Python), `requirements.txt` as is (Streamlit and pytest included for now), non-root user, `uvicorn` on port 8000, `HEALTHCHECK` on `/health` with Python (slim has no curl): `/health` returns 503 on an empty or unreachable index, so the container is unhealthy until the collection is migrated in. Both FastEmbed models are downloaded at build time into `/opt/models` (`FASTEMBED_CACHE_DIR`) and `HF_HUB_OFFLINE=1` is set, so a container never downloads a model: a missing one fails instead. Native build only (arm64 on Apple silicon); `--platform linux/amd64` comes with the deploy PR.
+- **Requirements.** `requirements.txt` is runtime only, what the API imports (qdrant-client, fastembed, numpy, fastapi, uvicorn, pydantic, requests, python-dotenv); the image installs only that. `requirements-dev.txt` = `-r requirements.txt` + pypdf (ingest's PDF fallback, imported only when a PDF is read), streamlit, pytest, httpx, pyyaml: local work and CI (`pip check` runs in CI). httpx and PyYAML are still in the image, unpinned, as huggingface_hub dependencies.
+- **Image.** `python:3.13.x-slim` (CI's Python), non-root user, `uvicorn` on port 8000, `HEALTHCHECK` on `/health` with Python (slim has no curl), `--start-period=60s`: `/health` is 503 while the models load and on an empty or unreachable index, so the container is unhealthy until the collection is migrated in. Both FastEmbed models are downloaded at build time into `/opt/models` (`FASTEMBED_CACHE_DIR`) and `HF_HUB_OFFLINE=1` is set, so a container never downloads a model: a missing one fails the startup load (`/health` 503 `degraded`, logged). Native build (arm64 on Apple silicon) and `docker buildx build --platform linux/amd64 -t sciencefit-api:amd64 .` for the host (same Dockerfile).
+- **Startup.** The models load at startup in a background thread (`src/api.py` lifespan), so the cold start includes them and the first `/ask` doesn't. Measured on an M-series Mac (Docker Desktop, 4 GB VM, compose Qdrant, Groq for the LLM), Dec 6:
+
+  | | Before (load on first `/ask`) | After (load at startup) |
+  |---|---|---|
+  | Image (arm64, disk / content) | 2.27 GB / 826 MB | 1.77 GB / 716 MB |
+  | Container start → `/health` 200 | 1.9 s | 7.1 s (503 `loading` from 1.8 s) |
+  | First `/ask` | 9.8 s | 3.1 s |
+  | API memory, idle before the first `/ask` | 214 MiB | 853 MiB |
+  | API memory, peak during the first `/ask` | 1,163 MiB | 1,062 MiB |
+
+  amd64 under emulation on the Mac (not a real number: the host's is measured on Railway): build 117 s, 722 MB content, start → `/health` 200 in 31 s.
 - **What stays out.** `.dockerignore` excludes `.env` (keeps `.env.example`), `data/` (paper text and the local index), `.cache/`, `evals/runs/`, `handoff/`, `.git`, `.venv`. Keys never enter the image or the compose file.
 - **Settings.** The `api` service reads `.env` at run time (`env_file`, optional). Compose sets `QDRANT_URL=http://qdrant:6333` and a blank `QDRANT_API_KEY`, overriding `.env`, so the container always uses the compose Qdrant and never sends a cloud key to it. Outside Docker, blank `QDRANT_URL` still means local mode in `data/qdrant/` (dev and CI). A localhost `LLM_BASE_URL` (Ollama) points at the container itself: use a hosted LLM, or `http://host.docker.internal:11434/v1` on Docker Desktop.
 - **Ports.** Both are published on `127.0.0.1` only: 8000 (API) and 6333 (Qdrant, for the migration and checks).

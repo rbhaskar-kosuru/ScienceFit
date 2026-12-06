@@ -19,8 +19,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterator, NamedTuple
 
-from pypdf import PdfReader
-
 from . import config, jats, manifest
 
 logging.getLogger("pypdf").setLevel(logging.ERROR)  # silences malformed-PDF noise like /MediaBox warnings
@@ -357,6 +355,7 @@ class PaperLoader:
 
     @staticmethod
     def _extract(path: Path) -> str:
+        from pypdf import PdfReader  # dev-only dependency: the API imports this module but never reads a PDF
         reader = PdfReader(str(path))
         return "\f\n".join((page.extract_text() or "") for page in reader.pages)  # form feeds mark page ends for tables
 
