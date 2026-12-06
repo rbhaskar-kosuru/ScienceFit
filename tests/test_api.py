@@ -1,8 +1,11 @@
-"""src.api loads no models at import; /health reports the store and model names (503 when it can't answer) without
-loading a model; /ask needs the shared secret when one is set; CORS only for listed origins."""
+"""src.api loads no models at import; the lifespan loads them in a thread (fakes here: no real model) and /health
+says "loading" (503) until they are ready, "degraded" (503) after a failed load; /health reports the store and model
+names (503 when it can't answer); /ask needs the shared secret when one is set; CORS only for listed origins."""
+import logging
 import os
 import subprocess
 import sys
+import threading
 
 import pytest
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,11 +14,12 @@ from src import api, config
 from src.store import StoreError
 
 
-def test_importing_the_api_builds_no_rag_and_loads_no_model_runtime():
+def test_importing_the_api_builds_no_rag_and_loads_no_model_runtime_or_dev_package():
     code = ("import sys, src.rag as r; built = []; r.RAG.__init__ = lambda *a, **k: built.append(1)\n"
-            "import src.api; print([m in sys.modules for m in ('fastembed', 'onnxruntime', 'torch')], built)")
+            "import src.api; print([m for m in ('fastembed', 'onnxruntime', 'torch', 'pypdf', 'streamlit', 'yaml',"
+            " 'httpx', 'pytest') if m in sys.modules], built)")
     out = subprocess.run([sys.executable, "-c", code], cwd=config.ROOT, capture_output=True, text=True, check=True)
-    assert out.stdout.strip() == "[False, False, False] []"
+    assert out.stdout.strip() == "[] []"
 
 
 class FakeStore:
@@ -30,10 +34,18 @@ class FakeStore:
         return self._count
 
 
-def health(store):
+def ready():
+    state = api.Models(status="ready", rag=FakeRAG())
+    state.done.set()
+    return state
+
+
+def health(store, state=None):
     def no_rag():
         raise AssertionError("/health must not build the RAG")
-    api.app.dependency_overrides.update({api.get_store: lambda: store, api.get_rag: no_rag})
+    state = state or ready()
+    api.app.dependency_overrides.update({api.get_store: lambda: store, api.get_rag: no_rag,
+                                         api.get_models: lambda: state})
     try:
         return TestClient(api.app).get("/health")
     finally:
@@ -77,7 +89,8 @@ class FakeRAG:
 
 @pytest.fixture
 def client():
-    api.app.dependency_overrides.update({api.get_rag: FakeRAG, api.get_store: lambda: FakeStore()})
+    api.app.dependency_overrides.update({api.get_rag: FakeRAG, api.get_store: lambda: FakeStore(),
+                                         api.get_models: ready})
     try:
         yield TestClient(api.app)
     finally:
@@ -158,12 +171,136 @@ def test_cors_origins_setting_is_parsed_from_a_comma_separated_list():
     assert out.stdout.strip() == "['https://a.example', 'https://b.example']"
 
 
-def test_get_rag_is_built_once(monkeypatch):
+def test_get_store_is_built_once(monkeypatch):
     built = []
-    monkeypatch.setattr(api, "RAG", lambda store=None: built.append(store) or object())
-    monkeypatch.setattr(api, "get_store", lambda: "store")
-    api.get_rag.cache_clear()
+    monkeypatch.setattr(api, "VectorStore", lambda: built.append(1) or object())
+    api._store.cache_clear()
     try:
-        assert api.get_rag() is api.get_rag() and built == ["store"]
+        assert api.get_store() is api.get_store() and built == [1]
     finally:
-        api.get_rag.cache_clear()
+        api._store.cache_clear()
+
+
+# --- Startup model loading (fake models only) ---
+
+
+class FakeModel:
+    def __init__(self):
+        self.calls = []
+
+    def embed_query(self, text):
+        self.calls.append(("embed", text))
+
+    def score(self, question, passages):
+        self.calls.append(("score", question, tuple(passages)))
+        return [0.0] * len(passages)
+
+
+class LoadableRAG(FakeRAG):
+    def __init__(self):
+        self.reranker, self.store = FakeModel(), type("S", (), {})()
+        self.store.embedder, self.store.sparse = FakeModel(), FakeModel()
+
+
+def test_load_warms_the_embedder_and_reranker_and_becomes_ready(monkeypatch):
+    monkeypatch.setattr(config, "SEARCH_MODE", "dense")
+    state, rag = api.Models(), LoadableRAG()
+    state.load(lambda: rag)
+    assert (state.status, state.error, state.rag, state.done.is_set()) == ("ready", None, rag, True)
+    assert rag.store.embedder.calls == [("embed", api.WARM_UP_TEXT)]
+    assert rag.reranker.calls == [("score", api.WARM_UP_TEXT, (api.WARM_UP_TEXT,))]
+    assert rag.store.sparse.calls == []  # BM25 only warms when the search mode uses it
+
+
+def test_load_warms_bm25_when_the_search_mode_uses_it(monkeypatch):
+    monkeypatch.setattr(config, "SEARCH_MODE", "hybrid")
+    rag = LoadableRAG()
+    api.Models().load(lambda: rag)
+    assert rag.store.sparse.calls == [("embed", api.WARM_UP_TEXT)]
+
+
+def test_a_failed_load_is_logged_and_redacted_and_never_raises(monkeypatch, caplog):
+    monkeypatch.setattr(config, "LLM_API_KEY", "gsk_test_fake_key_12345678")
+
+    def broken():
+        raise RuntimeError("model file missing; auth gsk_test_fake_key_12345678 at https://u:pw@host.example")
+    state = api.Models()
+    with caplog.at_level(logging.ERROR, logger="uvicorn.error"):
+        state.load(broken)
+    assert (state.status, state.rag, state.done.is_set()) == ("failed", None, True)
+    assert state.error.startswith("RuntimeError: model file missing")
+    assert "gsk_test" not in state.error and "pw@" not in state.error
+    assert "model loading failed: RuntimeError" in caplog.text and "gsk_test" not in caplog.text
+
+
+def test_health_is_503_loading_until_the_models_are_ready():
+    r = health(FakeStore(), api.Models())
+    assert r.status_code == 503 and r.json()["status"] == "loading" and r.json()["chunks"] == 7
+    assert "error" not in r.json()
+
+
+def test_health_is_503_degraded_with_the_load_error_after_a_failed_load():
+    state = api.Models(status="failed", error="RuntimeError: model file missing")
+    r = health(FakeStore(), state)
+    assert r.status_code == 503 and r.json()["status"] == "degraded"
+    assert r.json()["error"] == "model loading failed: RuntimeError: model file missing"
+
+
+def test_health_keeps_a_store_error_next_to_the_load_error():
+    state = api.Models(status="failed", error="RuntimeError: x")
+    r = health(FakeStore(error=StoreError("Qdrant: counting points failed")), state)
+    assert r.json()["error"] == "Qdrant: counting points failed; model loading failed: RuntimeError: x"
+
+
+def test_health_on_an_empty_store_stays_degraded_once_ready():
+    r = health(FakeStore(count=0), ready())
+    assert r.status_code == 503 and r.json()["status"] == "degraded"
+
+
+def ask_with(state, headers=None):
+    api.app.dependency_overrides.update({api.get_models: lambda: state, api.get_store: lambda: FakeStore()})
+    try:
+        return post_ask(TestClient(api.app), headers)
+    finally:
+        api.app.dependency_overrides.clear()
+
+
+def test_ask_waits_for_loading_then_answers_with_the_loaded_rag(monkeypatch):
+    state = api.Models()
+    timer = threading.Timer(0.1, lambda: state.load(LoadableRAG))
+    timer.start()
+    r = ask_with(state)
+    assert r.status_code == 200 and r.json()["answer"] == "echo How many sets?"
+
+
+@pytest.mark.parametrize("status", ["loading", "failed"])
+def test_ask_is_503_when_the_models_are_not_ready_in_time(monkeypatch, status):
+    monkeypatch.setattr(config, "MODEL_READY_WAIT", 0.01)
+    r = ask_with(api.Models(status=status))
+    assert r.status_code == 503 and r.json() == {"detail": "models not ready"}
+
+
+def test_ask_checks_the_secret_before_waiting_for_models(monkeypatch):
+    monkeypatch.setattr(config, "API_SHARED_SECRET", SECRET)
+    monkeypatch.setattr(config, "MODEL_READY_WAIT", 30)
+    assert ask_with(api.Models()).status_code == 401  # returns at once: no 30 s wait
+
+
+def test_the_lifespan_loads_models_in_the_background_loading_then_ok(monkeypatch):
+    gate, state = threading.Event(), api.Models()
+
+    def slow_build():
+        gate.wait(5)
+        return LoadableRAG()
+    monkeypatch.setattr(api, "models", state)
+    monkeypatch.setattr(api, "build_rag", slow_build)
+    api.app.dependency_overrides[api.get_store] = lambda: FakeStore()
+    try:
+        with TestClient(api.app) as client:  # runs the lifespan
+            assert client.get("/health").json()["status"] == "loading"
+            gate.set()
+            assert state.done.wait(5)
+            r = client.get("/health")
+            assert r.status_code == 200 and r.json()["status"] == "ok"
+    finally:
+        api.app.dependency_overrides.clear()

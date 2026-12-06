@@ -1,14 +1,11 @@
-# Direct dependencies, pinned to the tested versions. No torch: the embedder and reranker run on ONNX (fastembed).
+# Runtime: what the API (src/api.py → rag, store, embed, rerank, llm, prompts, redact, config) needs, pinned to the
+# tested versions. The Docker image installs only this file. Dev tools, curate/ingest and Streamlit: requirements-dev.txt.
+# No torch: the embedder and reranker run on ONNX (fastembed).
 qdrant-client==1.20.0
 fastembed==0.9.1
-numpy==2.5.1
-pypdf==6.14.2
+numpy==2.5.1  # used by fastembed and qdrant-client; pinned here so the image and CI get the same version
 fastapi==0.139.0
 uvicorn==0.50.2
 pydantic==2.13.4
-streamlit==1.59.0
 requests==2.34.2
 python-dotenv==1.2.2
-pytest==9.2.0
-httpx==0.28.1  # FastAPI's TestClient
-pyyaml==6.0.3  # tests/test_workflows.py (also pulled in by huggingface_hub)

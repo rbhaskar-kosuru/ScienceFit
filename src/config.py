@@ -32,6 +32,8 @@ except ValueError:
 API_SHARED_SECRET = os.getenv("API_SHARED_SECRET") or ""
 # Browser origins allowed to call the API, comma-separated. Blank → no CORS headers (no cross-origin browser calls).
 CORS_ORIGINS = [o.strip() for o in (os.getenv("CORS_ORIGINS") or "").split(",") if o.strip()]
+# The API loads its models at startup; an /ask that arrives first waits this many seconds for them, then gets 503.
+MODEL_READY_WAIT = 60
 LLM_TIMEOUT = 180          # seconds per request
 LLM_MAX_RETRIES = 5        # on HTTP 429/5xx
 LLM_MAX_RETRY_WAIT = 60    # seconds; a longer Retry-After (e.g. daily quota used up) fails straight away
