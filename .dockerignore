@@ -19,6 +19,7 @@ venv/
 .claude/
 CLAUDE.md
 handoff/
+web/
 __pycache__/
 *.py[cod]
 .pytest_cache/

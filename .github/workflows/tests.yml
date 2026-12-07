@@ -27,3 +27,30 @@ jobs:
           pip check
       - name: "Run tests (fake models, in-memory Qdrant: no downloads)"
         run: pytest -q
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: "Run tests (fetch mocked: no network)"
+        run: npm test
+      - name: Build with fake server values
+        run: npm run build
+        env:
+          API_SHARED_SECRET: test-secret-xyz
+          SCIENCEFIT_API_URL: http://fake-api.invalid:8000
+      - name: Check the browser bundle holds no server value
+        run: npm run check-bundle -- test-secret-xyz fake-api.invalid

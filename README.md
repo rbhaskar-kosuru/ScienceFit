@@ -71,6 +71,17 @@ curl localhost:8000/health                       # 200 when it can answer; 503 w
 
 Set `API_SHARED_SECRET` (host secret store) to require the `X-API-Secret` header on `/ask`; `CORS_ORIGINS` for browser callers ([docs/api.md](docs/api.md)). The API reads `.env` at run time (never baked in) and always uses the compose Qdrant. A localhost `LLM_BASE_URL` (Ollama) isn't reachable from the container. The image installs runtime dependencies only; `docker buildx build --platform linux/amd64 .` builds it for the host. Details: [docs/configuration.md](docs/configuration.md#docker).
 
+### Web page (Next.js)
+
+A chat page in `web/` (Next.js App Router, TypeScript; needs Node ≥ 20.9). It needs the API running; Streamlit still works.
+
+```bash
+cd web && npm install && cp .env.example .env.local   # set SCIENCEFIT_API_URL, e.g. http://localhost:8000
+npm run dev                                           # http://localhost:3000
+```
+
+The browser calls only the page's own `/api/ask` and `/api/health`; those call the FastAPI server with `X-API-Secret` when `API_SHARED_SECRET` is set in `.env.local` (server-side only, never sent to the browser). Before the first question the page waits for `/health` (up to ~70 s, "Waking up ScienceFit…"). `npm test` runs its tests (Vitest, `fetch` mocked), `npm run lint` and `npm run build` the rest of CI.
+
 All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/api.md](docs/api.md).
 
 ## How it works
@@ -119,6 +130,7 @@ Re-test at corpus v2 (~1,000–2,000 papers), where more papers share a topic an
 
 ```
 app.py                   Streamlit UI
+web/                     Next.js chat page: route handlers call the API server-side (see web/.env.example)
 src/config.py            settings and their defaults
 src/curate.py            OpenAlex search, relevance gate, study design, scoring, text sources (XML, PDF, abstract)
 src/scope_check.py       LLM scope check: prompt, parser, cache, daily token budget
@@ -178,7 +190,7 @@ tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only
 tests/test_docker.py     compose/Dockerfile/.dockerignore checks, requirements split, migration on in-memory collections
 tests/test_retrieval_eval.py  retrieval-eval metrics, dedupe, anchors, gold-review parsing, B13 replacement
 docs/                    configuration, API reference, error-analysis traces
-.github/workflows/       CI: pytest on every push and pull request
+.github/workflows/       CI: pytest, and lint/test/build of web/, on every push and pull request
 ```
 
 Run `pytest` (589 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
@@ -191,7 +203,7 @@ Run `pytest` (589 tests, no network, no model downloads; CI runs them on every p
 - Citation checks verify IDs, not claims. Claim verification is planned.
 - Models sometimes combine numbers from a passage into one it doesn't state.
 - No conversation memory: each question stands alone.
-- The UI is a prototype.
+- The web page keeps no chat history (a reload starts over) and doesn't show supporting quotes yet.
 
 ## Roadmap
 
