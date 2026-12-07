@@ -32,9 +32,11 @@ ENV HF_HUB_OFFLINE=1
 
 COPY --chown=app:app src/ src/
 
+# The host sets PORT (Railway does); 8000 when it doesn't. `sh -c` expands it; exec keeps uvicorn as PID 1, so it
+# gets the stop signal and its exit code reaches the host (a failed startup load exits 1: restart on failure).
 EXPOSE 8000
 # The API loads its models at startup: /health is 503 "loading" until then. Measured start → 200: 7 s native arm64,
 # 31 s amd64 emulated on a Mac; 60 s leaves room on a slower host CPU.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=3 \
-    CMD ["python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
-CMD ["uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    CMD ["python", "-c", "import os, urllib.request as u; u.urlopen('http://127.0.0.1:' + (os.getenv('PORT') or '8000') + '/health', timeout=4)"]
+CMD ["sh", "-c", "exec uvicorn src.api:app --host 0.0.0.0 --port ${PORT:-8000}"]

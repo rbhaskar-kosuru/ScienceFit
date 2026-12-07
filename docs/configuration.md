@@ -11,9 +11,12 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 | `LLM_PROMPT_VERSION` | `v1`                                 | `.env`; `v1` to `v5`; `v2` for gpt-oss-120b (see LLM and prompts) |
 | `LLM_API_KEY`      | empty                                  | `.env`; not needed for Ollama                   |
 | `LLM_EXTRA_PARAMS` | empty                                  | `.env`; JSON of provider-only request fields    |
-| `LLM_TIMEOUT`      | 180                                    | Seconds per LLM request                         |
-| `LLM_MAX_RETRIES`  | 5                                      | Retries on HTTP 429/5xx, with backoff           |
-| `LLM_MAX_RETRY_WAIT` | 60                                   | Seconds; a longer `Retry-After` fails at once   |
+| `LLM_TIMEOUT`      | 180                                    | Env; seconds per LLM request. Production: 45     |
+| `LLM_MAX_RETRIES`  | 5                                      | Env; retries on HTTP 429/5xx, with backoff. Production: 1 |
+| `LLM_MAX_RETRY_WAIT` | 60                                   | Env; seconds. A 429 with a longer `Retry-After` (daily quota) is never retried: `/ask` answers 429 "daily limit". Production: 15 |
+| `LLM_MAX_TOKENS`   | empty                                  | Env; output cap sent as `max_tokens` (reasoning tokens count); blank → not sent. Production: 2000 (largest answer seen: 885) |
+| `LLM_DAILY_TOKEN_BUDGET` | empty                            | Env; input + output tokens per UTC day, counted in the Qdrant collection `usage_daily`; over it `/ask` answers 429 "daily limit" without an LLM call. Blank → off (local dev, evals). Production: 100000 |
+| `USAGE_COLLECTION` | `usage_daily`                          | The budget counter (one point per day, no vectors, created on first use). Ingest, alias switches and migrate never touch it |
 | `LLM_TEMPERATURE`  | 0                                      | Kept at 0 so eval runs are comparable     |
 | `LLM_SEED`         | 42                                     | Sampling seed                                   |
 | `OPENALEX_MAILTO`  | empty                                  | `.env`; contact email sent to OpenAlex and PubMed |
@@ -27,7 +30,8 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 | `EMBED_BATCH`      | 4                                      | Chunks per ONNX batch; larger batches pad more and used more RAM and time (32: 2.4 GB) |
 | `QDRANT_DIR`       | `data/qdrant/`                         | Qdrant local mode, on disk (gitignored); one process at a time |
 | `QDRANT_URL`       | empty                                  | `.env`; a Qdrant server or Qdrant Cloud instead of local mode; `docker-compose.yml` sets `http://qdrant:6333` |
-| `QDRANT_API_KEY`   | empty                                  | `.env`; with `QDRANT_URL`, sent in a header     |
+| `QDRANT_API_KEY`   | empty                                  | `.env`; with `QDRANT_URL`, sent in a header. Refused with an `http://` URL (startup error; API and migrate) except `localhost` / `127.0.0.1`. The client uses REST only (`prefer_grpc=False`) |
+| `PORT`             | 8000                                   | Container only: the port uvicorn listens on and the `HEALTHCHECK` calls (Railway sets it) |
 | `API_SHARED_SECRET` | empty                                 | Host secret store (or `.env` locally); set → `POST /ask` needs header `X-API-Secret` (else 401); blank → open. `/health` always open. A key: never committed or logged |
 | `CORS_ORIGINS`     | empty                                  | Comma-separated browser origins; blank → no CORS middleware; set → those origins, `GET, POST`, headers `X-API-Secret` + `Content-Type`, no credentials |
 | `MODEL_READY_WAIT` | 60                                     | Seconds an `/ask` waits for the startup model load before a 503 (a container woken from sleep answers its first request) |
@@ -229,7 +233,7 @@ docker compose down                               # keeps the qdrant_storage vol
 ```
 
 - **Requirements.** `requirements.txt` is runtime only, what the API imports (qdrant-client, fastembed, numpy, fastapi, uvicorn, pydantic, requests, python-dotenv); the image installs only that. `requirements-dev.txt` = `-r requirements.txt` + pypdf (ingest's PDF fallback, imported only when a PDF is read), streamlit, pytest, httpx, pyyaml: local work and CI (`pip check` runs in CI). httpx and PyYAML are still in the image, unpinned, as huggingface_hub dependencies.
-- **Image.** `python:3.13.x-slim` (CI's Python), non-root user, `uvicorn` on port 8000, `HEALTHCHECK` on `/health` with Python (slim has no curl), `--start-period=60s`: `/health` is 503 while the models load and on an empty or unreachable index, so the container is unhealthy until the collection is migrated in. Both FastEmbed models are downloaded at build time into `/opt/models` (`FASTEMBED_CACHE_DIR`) and `HF_HUB_OFFLINE=1` is set, so a container never downloads a model: a missing one fails the startup load (`/health` 503 `degraded`, logged). Native build (arm64 on Apple silicon) and `docker buildx build --platform linux/amd64 -t sciencefit-api:amd64 .` for the host (same Dockerfile).
+- **Image.** `python:3.13.x-slim` (CI's Python), non-root user, `uvicorn` on `$PORT` (8000 when unset; `sh -c "exec uvicorn …"`, so uvicorn is PID 1 and its exit code reaches the host), `HEALTHCHECK` on `/health` with Python (slim has no curl), `--start-period=60s`: `/health` is 503 while the models load and on an empty or unreachable index, so the container is unhealthy until the collection is migrated in. Both FastEmbed models are downloaded at build time into `/opt/models` (`FASTEMBED_CACHE_DIR`) and `HF_HUB_OFFLINE=1` is set, so a container never downloads a model: a missing one fails the startup load (one ERROR line, then the process exits with code 1). Native build (arm64 on Apple silicon) and `docker buildx build --platform linux/amd64 -t sciencefit-api:amd64 .` for the host (same Dockerfile).
 - **Startup.** The models load at startup in a background thread (`src/api.py` lifespan), so the cold start includes them and the first `/ask` doesn't. Measured on an M-series Mac (Docker Desktop, 4 GB VM, compose Qdrant, Groq for the LLM), Dec 6:
 
   | | Before (load on first `/ask`) | After (load at startup) |
@@ -246,6 +250,84 @@ docker compose down                               # keeps the qdrant_storage vol
 - **Ports.** Both are published on `127.0.0.1` only: 8000 (API) and 6333 (Qdrant, for the migration and checks).
 - **Migration.** `python -m src.migrate --to <url>` copies the collection behind `COLLECTION` from `data/qdrant/` (read only) into the server: every point with its vector and payload, the same vector config (768, cosine), the `paper` and `chunk_index` payload indexes and the `COLLECTION` alias. No re-embedding. Stop the API first (local mode is one process at a time). Re-running is safe: points are upserted by ID, points the source no longer has are deleted, the alias is re-pointed. It then checks equal counts, the alias, and 50 sampled points (payload equal; vectors equal after normalising: a server stores cosine vectors normalised, local mode as written). The `.env` `QDRANT_API_KEY` is sent only when `--to` is `QDRANT_URL`. After a local re-ingest, run it again.
 - **Search.** The server builds an approximate (HNSW) index, so results can differ slightly from local mode's exact search (see Retrieval).
+
+## Deploy
+
+Not deployed yet. The plan: the API on Railway (Docker, sleeps when idle), the page (`web/`) on Vercel, the index on Qdrant Cloud (free tier, US East), the LLM on Groq. Railway builds from GitHub `main` with the `Dockerfile`; `railway.json` sets the health check (`/health`, 120 s timeout, at deploy time only) and restarts on failure (3 retries). A failed startup load exits the process with code 1, so that restart fires; an empty index does not (`/health` 503 `degraded`).
+
+### Guardrails in the code
+
+- **Daily token budget.** `LLM_DAILY_TOKEN_BUDGET` (Railway: 100000) counts Groq input + output tokens per UTC day in the Qdrant collection `usage_daily`. Over it, `/ask` returns 429 "Daily limit reached. Try again tomorrow." with no LLM call. If the counter fails, the error is logged and the question answered (fail open).
+- **Groq's daily quota.** A Groq 429 with a wait longer than `LLM_MAX_RETRY_WAIT` returns the same 429 reply. Neither the backend nor the page retries it.
+- **Timeouts.** `LLM_TIMEOUT=45`, `LLM_MAX_RETRIES=1`, `LLM_MAX_RETRY_WAIT=15`: the API answers or fails within the page's 70 s per try. `LLM_MAX_TOKENS=2000` caps the output (the largest answer seen used 885 tokens).
+- **Qdrant.** A key is never sent over plain `http://` (except to localhost), and the client uses REST only, because gRPC keepalive pings would stop Railway from sleeping.
+- **Page retries.** The `/api/ask` route checks `/health` first (5 s). It retries once on 502, 503 or a dropped connection. It retries a timeout only if that check found the API asleep or loading. It never retries 500, 401, 422 or 429. `maxDuration` is 150 s (5 + 70 + 70).
+
+### (a) Railway (the API)
+
+1. railway.com → sign in with GitHub → **Upgrade** to the **Hobby** plan.
+2. **Account → Usage**: set a **custom email alert at $5** and a **hard limit at $10**.
+3. **New Project → Deploy from GitHub repo** → pick `ScienceFit`. Railway finds `railway.json` and builds the `Dockerfile` from `main`.
+4. Open the service → **Settings**:
+   - **Deploy → Regions**: US East.
+   - **Deploy → Serverless**: on (the service sleeps after about 10 minutes with no outbound traffic and wakes on the next request).
+   - Check that **Healthcheck Path** shows `/health` and the restart policy shows **On Failure** (both come from `railway.json`).
+5. **Variables → Raw Editor**: add these (names only here; put the values in Railway, never in a file in the repo):
+   - `LLM_BASE_URL` (`https://api.groq.com/openai/v1`), `LLM_MODEL` (`openai/gpt-oss-120b`), `LLM_API_KEY` (your Groq key), `LLM_PROMPT_VERSION=v2`
+   - `QDRANT_URL` (the cluster URL, `https://…:6333`), `QDRANT_API_KEY` (the cluster key)
+   - `API_SHARED_SECRET`: make one with `python -c "import secrets; print(secrets.token_urlsafe(32))"` and keep it for Vercel
+   - `LLM_DAILY_TOKEN_BUDGET=100000`, `LLM_TIMEOUT=45`, `LLM_MAX_RETRIES=1`, `LLM_MAX_RETRY_WAIT=15`, `LLM_MAX_TOKENS=2000`
+   - `CORS_ORIGINS`: leave blank (the page calls the API server-side only)
+   - Not `PORT`: Railway sets it, and the image listens on it.
+6. **Settings → Networking → Generate Domain**. Copy the `https://….up.railway.app` URL for Vercel.
+7. Wait for the deploy to turn green. The health check allows 120 s; the models load in about 7 s natively.
+
+### (b) Vercel (the page)
+
+1. vercel.com → **Add New… → Project** → import `ScienceFit` from GitHub.
+2. **Root Directory**: `web` (the framework shows Next.js).
+3. **Environment Variables**: `SCIENCEFIT_API_URL` = the Railway URL from (a) 6, and `API_SHARED_SECRET` = the same value as on Railway.
+4. **Deploy**. `/api/ask` declares `maxDuration = 150` (Hobby allows up to 300 s).
+
+### (c) GitHub (Qdrant keep-alive)
+
+Free Qdrant Cloud clusters are suspended after a period without use. `.github/workflows/qdrant-keepalive.yml` reads the cluster directly every 3 days (a count on the live alias) and never calls Railway. It prints only the count.
+
+1. Qdrant Cloud console → the cluster → **API Keys**: create a **read-only** key for the workflow if your console offers that option. Otherwise use the cluster key.
+2. GitHub repo → **Settings → Secrets and variables → Actions → New repository secret**: add `QDRANT_URL` (the cluster URL) and `QDRANT_API_KEY` (the key from step 1).
+3. **Actions → qdrant-keepalive → Run workflow** once. It should print `ok: 6850 points`.
+
+GitHub disables scheduled workflows after 60 days with no activity in the repo. A push or a manual run resets the clock.
+
+### (d) Checks after deploy
+
+1. `curl https://<railway-domain>/health` → 200, `"chunks": 6850`, `"llm": "openai/gpt-oss-120b"`, `"prompt_version": "v2"`.
+2. Open the Vercel page and ask one fitness question. It should answer with numbered citations and source cards.
+3. Ask "hi". It should be refused, with no LLM call.
+4. Take the measurements in (e).
+
+### (e) Measurements (fill in after deploy)
+
+| Measurement | How | Value |
+|---|---|---|
+| Memory peak | Railway → service → Metrics, during the first answer | |
+| Cold start (deploy → `/health` 200) | Deploy logs: "Uvicorn running" → "models loaded" | |
+| Sleep → wake → first answer | After 15 min idle, ask on the page and time it to the answer | |
+| Tokens per answer | Qdrant `usage_daily` before/after one question, or the Groq console | |
+| Does it really sleep? | Railway Metrics after ~15 min idle: CPU/memory drop to zero | |
+
+### Restore the cloud index (backup = local Qdrant + migrate)
+
+The backup is the local index in `data/qdrant/`. There are no cloud snapshots. To restore the cloud from local, or to push a new local build, stop the local API, then run:
+
+```bash
+export QDRANT_CLOUD_URL=https://<cluster-id>.us-east-1-1.aws.cloud.qdrant.io:6333   # the cluster URL
+QDRANT_URL=$QDRANT_CLOUD_URL python -m src.migrate     # copies only the collection behind the live alias
+QDRANT_URL=$QDRANT_CLOUD_URL python -c "from src import config, store; c = store.connect(); \
+print([(a.alias_name, a.collection_name) for a in c.get_aliases().aliases]); print(c.count(config.COLLECTION, exact=True).count)"
+```
+
+`QDRANT_URL` is set for that one command only; `.env` keeps it blank, so local work stays local. The key (`QDRANT_API_KEY` in `.env`) is sent only because `--to` defaults to `QDRANT_URL`. Migrate's own check must print `ok: True`, `target_points: 6850` and `alias: True`. The second command prints the alias → collection pair and the count. After a local `ingest --rebuild`, migrate creates the new collection in the cloud and moves the alias to it. The old cloud collection stays: delete it in the Qdrant console once the new one checks out, because the free tier has 1 GB of RAM. `usage_daily` is never copied or deleted.
 
 ## Tests
 

@@ -34,9 +34,30 @@ API_SHARED_SECRET = os.getenv("API_SHARED_SECRET") or ""
 CORS_ORIGINS = [o.strip() for o in (os.getenv("CORS_ORIGINS") or "").split(",") if o.strip()]
 # The API loads its models at startup; an /ask that arrives first waits this many seconds for them, then gets 503.
 MODEL_READY_WAIT = 60
-LLM_TIMEOUT = 180          # seconds per request
-LLM_MAX_RETRIES = 5        # on HTTP 429/5xx
-LLM_MAX_RETRY_WAIT = 60    # seconds; a longer Retry-After (e.g. daily quota used up) fails straight away
+
+
+def _number(name: str, default, cast=int):
+    """A numeric setting from the environment; blank or missing → `default`. The error names the setting only."""
+    raw = os.getenv(name) or ""
+    if not raw.strip():
+        return default
+    try:
+        return cast(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number") from None
+
+
+# LLM timeouts and retries: the defaults suit local evals; production (Railway) sets LLM_TIMEOUT=45,
+# LLM_MAX_RETRIES=1 so an /ask answers or fails inside the web page's 70 s per try (docs/configuration.md, Deploy).
+LLM_TIMEOUT = _number("LLM_TIMEOUT", 180, float)        # seconds per request
+LLM_MAX_RETRIES = _number("LLM_MAX_RETRIES", 5)         # on HTTP 429/5xx
+LLM_MAX_RETRY_WAIT = _number("LLM_MAX_RETRY_WAIT", 60, float)  # seconds; a longer Retry-After (daily quota) never
+# retries: the API answers "daily limit" instead
+LLM_MAX_TOKENS = _number("LLM_MAX_TOKENS", None)  # output cap sent as max_tokens (reasoning counts); blank = not sent
+# Daily LLM token budget (src/budget.py): Groq usage in + out per UTC day, counted in the Qdrant collection
+# USAGE_COLLECTION. Blank = off (local dev, evals). Over it, /ask answers "daily limit" without calling the LLM.
+LLM_DAILY_TOKEN_BUDGET = _number("LLM_DAILY_TOKEN_BUDGET", None)
+USAGE_COLLECTION = "usage_daily"  # never an index: ingest, alias switches and migrate leave it alone
 LLM_TEMPERATURE = 0        # deterministic decoding so eval runs are repeatable
 LLM_SEED = 42
 # Embedder and reranker run in-process with FastEmbed (ONNX, CPU): no Ollama, no torch.

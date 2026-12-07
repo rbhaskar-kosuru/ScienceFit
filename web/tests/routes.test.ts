@@ -5,12 +5,20 @@ import { GET } from "@/app/api/health/route";
 const FAKE_SECRET = "fake-secret-for-tests";
 const ANSWER = { answer: "Made-up answer [alpha_2020].", refused: false, sources: [], unverified_citations: [], no_citations: false };
 
+// fetch routes by path: /health → healthMock (the route's check before asking), anything else → askMock.
 const fetchMock = vi.fn();
+const healthMock = vi.fn();
+const askMock = vi.fn();
 const reply = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status });
+const timeout = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
 const ask = (body: unknown) => POST(new Request("http://page/api/ask", { method: "POST", body: JSON.stringify(body) }));
-const sentHeaders = (call = 0) => fetchMock.mock.calls[call][1].headers as Record<string, string>;
+const sentHeaders = (call = 0) => askMock.mock.calls[call][1].headers as Record<string, string>;
 
 beforeEach(() => {
+  healthMock.mockResolvedValue(reply(200, { status: "ok" }));
+  fetchMock.mockImplementation((url: string, init: RequestInit) =>
+    String(url).endsWith("/health") ? healthMock(url, init) : askMock(url, init),
+  );
   vi.stubGlobal("fetch", fetchMock);
   vi.stubEnv("SCIENCEFIT_API_URL", "http://api.test:8000/");
   vi.stubEnv("API_SHARED_SECRET", "");
@@ -18,17 +26,19 @@ beforeEach(() => {
 
 afterEach(() => {
   fetchMock.mockReset();
+  healthMock.mockReset();
+  askMock.mockReset();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 
 describe("POST /api/ask", () => {
   it("forwards only the question and passes the answer through", async () => {
-    fetchMock.mockResolvedValueOnce(reply(200, ANSWER));
+    askMock.mockResolvedValueOnce(reply(200, ANSWER));
     const response = await ask({ question: "  made-up question?  ", top_k: 10 });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(ANSWER);
-    const [url, init] = fetchMock.mock.calls[0];
+    const [url, init] = askMock.mock.calls[0];
     expect(url).toBe("http://api.test:8000/ask");
     expect(JSON.parse(init.body)).toEqual({ question: "made-up question?" });
     expect(sentHeaders()).not.toHaveProperty("X-API-Secret");
@@ -36,7 +46,7 @@ describe("POST /api/ask", () => {
 
   it("adds the secret header when API_SHARED_SECRET is set", async () => {
     vi.stubEnv("API_SHARED_SECRET", FAKE_SECRET);
-    fetchMock.mockResolvedValueOnce(reply(200, ANSWER));
+    askMock.mockResolvedValueOnce(reply(200, ANSWER));
     await ask({ question: "q?" });
     expect(sentHeaders()["X-API-Secret"]).toBe(FAKE_SECRET);
   });
@@ -49,39 +59,86 @@ describe("POST /api/ask", () => {
   });
 
   it("retries once on 503, then answers", async () => {
-    fetchMock.mockResolvedValueOnce(reply(503)).mockResolvedValueOnce(reply(200, ANSWER));
+    askMock.mockResolvedValueOnce(reply(503)).mockResolvedValueOnce(reply(200, ANSWER));
     expect((await ask({ question: "q?" })).status).toBe(200);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(askMock).toHaveBeenCalledTimes(2);
   });
 
   it("retries only once: 503 twice → 503 starting", async () => {
-    fetchMock.mockResolvedValue(reply(503));
+    askMock.mockResolvedValue(reply(503));
     const response = await ask({ question: "q?" });
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "starting" });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(askMock).toHaveBeenCalledTimes(2);
   });
 
   it("retries once on a dropped connection", async () => {
-    fetchMock.mockRejectedValueOnce(new TypeError("fetch failed")).mockResolvedValueOnce(reply(200, ANSWER));
+    askMock.mockRejectedValueOnce(new TypeError("fetch failed")).mockResolvedValueOnce(reply(200, ANSWER));
     expect((await ask({ question: "q?" })).status).toBe(200);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(askMock).toHaveBeenCalledTimes(2);
   });
 
   it("never retries on 500 (the LLM may already have spent tokens)", async () => {
-    fetchMock.mockResolvedValue(reply(500, { detail: "LLM failed" }));
+    askMock.mockResolvedValue(reply(500, { detail: "LLM failed" }));
     const response = await ask({ question: "q?" });
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: "failed" });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(askMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not retry on 401 and hides the API's details", async () => {
-    fetchMock.mockResolvedValue(reply(401, { detail: "unauthorized" }));
+    askMock.mockResolvedValue(reply(401, { detail: "unauthorized" }));
     const response = await ask({ question: "q?" });
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: "unauthorized" });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(askMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks /health before asking", async () => {
+    askMock.mockResolvedValueOnce(reply(200, ANSWER));
+    await ask({ question: "q?" });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["http://api.test:8000/health", "http://api.test:8000/ask"]);
+  });
+
+  it("never retries the daily limit and returns the daily_limit code", async () => {
+    askMock.mockResolvedValue(reply(429, { detail: "Daily limit reached. Try again tomorrow.", code: "daily_limit" }));
+    const response = await ask({ question: "q?" });
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({ error: "daily_limit" });
+    expect(askMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("never retries a 422", async () => {
+    askMock.mockResolvedValue(reply(422, { detail: [] }));
+    expect((await ask({ question: "q?" })).status).toBe(502);
+    expect(askMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry a timeout when the API was awake before the question", async () => {
+    askMock.mockRejectedValue(timeout());
+    const response = await ask({ question: "q?" });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: "unreachable" });
+    expect(askMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a timeout once when the API was loading before the question", async () => {
+    healthMock.mockResolvedValue(reply(503, { status: "loading" }));
+    askMock.mockRejectedValueOnce(timeout()).mockResolvedValueOnce(reply(200, ANSWER));
+    expect((await ask({ question: "q?" })).status).toBe(200);
+    expect(askMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a timeout once when the health check itself timed out (asleep)", async () => {
+    healthMock.mockRejectedValue(timeout());
+    askMock.mockRejectedValue(timeout());
+    expect((await ask({ question: "q?" })).status).toBe(502);
+    expect(askMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("allows a 150 s function on Vercel", async () => {
+    const route = await import("@/app/api/ask/route");
+    expect(route.maxDuration).toBe(150);
   });
 
   it("returns a config error without a URL when SCIENCEFIT_API_URL is missing", async () => {
@@ -95,16 +152,16 @@ describe("POST /api/ask", () => {
 
 describe("GET /api/health", () => {
   it("is 200 when the API is healthy and doesn't forward its body", async () => {
-    fetchMock.mockResolvedValueOnce(reply(200, { status: "ok", collection: "internal-name" }));
+    healthMock.mockResolvedValueOnce(reply(200, { status: "ok", collection: "internal-name" }));
     const response = await GET();
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: "ok" });
   });
 
   it("is 503 while the API loads or can't be reached", async () => {
-    fetchMock.mockResolvedValueOnce(reply(503, { status: "loading" }));
+    healthMock.mockResolvedValueOnce(reply(503, { status: "loading" }));
     expect((await GET()).status).toBe(503);
-    fetchMock.mockRejectedValueOnce(new TypeError("fetch failed"));
+    healthMock.mockRejectedValueOnce(new TypeError("fetch failed"));
     expect((await GET()).status).toBe(503);
   });
 });

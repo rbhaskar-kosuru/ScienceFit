@@ -1,7 +1,9 @@
-import { askUpstream, ASK_TIMEOUT_MS, readConfig, type UpstreamResult } from "@/lib/server/upstream";
+import { apiWasAsleep, askUpstream, ASK_TIMEOUT_MS, readConfig, type UpstreamResult } from "@/lib/server/upstream";
 import type { RouteError } from "@/lib/routeErrors";
 
 export const dynamic = "force-dynamic";
+// Vercel function limit (Hobby allows up to 300 s): a 5 s health check + two 70 s tries fit.
+export const maxDuration = 150;
 
 function fail(error: RouteError, status: number): Response {
   return Response.json({ error }, { status });
@@ -18,9 +20,10 @@ async function readQuestion(request: Request): Promise<string> {
 }
 
 function toResponse(result: UpstreamResult): Response {
-  if (result.kind === "unreachable") return fail("unreachable", 502);
+  if (result.kind !== "response") return fail("unreachable", 502);
   if (result.status === 200) return Response.json(result.body);
   if (result.status === 401) return fail("unauthorized", 401);
+  if (result.status === 429) return fail("daily_limit", 429);
   if (result.status === 502 || result.status === 503) return fail("starting", 503);
   return fail("failed", result.status === 500 ? 500 : 502);
 }
@@ -30,5 +33,6 @@ export async function POST(request: Request): Promise<Response> {
   if (!question) return fail("empty_question", 400);
   const config = readConfig(ASK_TIMEOUT_MS);
   if (!config) return fail("config", 500);
-  return toResponse(await askUpstream(question, config));
+  const wasAsleep = await apiWasAsleep(config);
+  return toResponse(await askUpstream(question, config, wasAsleep));
 }
