@@ -38,3 +38,10 @@ CLAUDE.md
 
 # Claude handoff files
 handoff/
+
+# Next.js page (web/): dependencies, build output, local env (web/.env.example stays tracked)
+web/node_modules/
+web/.next/
+web/.env*.local
+web/next-env.d.ts
+web/*.tsbuildinfo
