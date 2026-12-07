@@ -20,6 +20,9 @@ def auth_headers() -> dict:
     return {"X-API-Secret": secret} if secret else {}
 
 
+DAILY_LIMIT = "Daily limit reached. Try again tomorrow."  # the API's 429 reply (docs/api.md)
+
+
 def ask(question: str) -> dict:
     try:
         r = requests.post(API_URL, json={"question": question, "top_k": TOP_K}, headers=auth_headers(), timeout=180)
@@ -28,8 +31,8 @@ def ask(question: str) -> dict:
     except requests.RequestException as e:  # not str(e): it holds the URL
         status = getattr(e.response, "status_code", None)
         reason = f"HTTP {status}" if status else type(e).__name__
-        return {"answer": f"API error: {reason}", "refused": True, "sources": [], "unverified_citations": [],
-                "no_citations": False}
+        text = DAILY_LIMIT if status == 429 else f"API error: {reason}"
+        return {"answer": text, "refused": True, "sources": [], "unverified_citations": [], "no_citations": False}
 
 
 EVIDENCE_LABELS = {"narrative_review": "narrative review", "position_stand": "position stand"}

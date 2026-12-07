@@ -1,0 +1,47 @@
+# Keeps the free Qdrant Cloud cluster active with a real read (a count on the live alias), sent to Qdrant Cloud
+# directly, never to the Railway API (that would wake it and spend its hours). Secrets: QDRANT_URL (https://…:6333)
+# and QDRANT_API_KEY (a read-only key is enough). Prints only the count or what failed (HTTP status / error type):
+# never the URL, the key or the headers. GitHub disables scheduled workflows after 60 days with no repo activity.
+name: qdrant-keepalive
+
+on:
+  schedule:
+    - cron: "23 7 */3 * *"  # 07:23 UTC every 3rd day of the month
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Count points on the live alias
+        env:
+          QDRANT_URL: ${{ secrets.QDRANT_URL }}
+          QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
+          ALIAS: corpus_v1__nomic-v1.5
+        shell: python
+        run: |
+          import json, os, sys, urllib.error, urllib.request
+
+          url, key = os.environ["QDRANT_URL"].rstrip("/"), os.environ["QDRANT_API_KEY"]
+          if not url.startswith("https://") or not key:
+              sys.exit("QDRANT_URL must be an https URL and QDRANT_API_KEY must be set")
+          request = urllib.request.Request(
+              f"{url}/collections/{os.environ['ALIAS']}/points/count",
+              data=json.dumps({"exact": True}).encode(),
+              headers={"api-key": key, "Content-Type": "application/json"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  count = json.load(response)["result"]["count"]
+          except urllib.error.HTTPError as e:
+              sys.exit(f"Qdrant count failed: HTTP {e.code}")
+          except Exception as e:
+              sys.exit(f"Qdrant count failed: {type(e).__name__}")
+          if not count:
+              sys.exit("Qdrant count failed: the alias is empty")
+          print(f"ok: {count} points")

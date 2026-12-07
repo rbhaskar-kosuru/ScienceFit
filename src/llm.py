@@ -19,6 +19,11 @@ class LLMError(RuntimeError):
     """Never carries request headers or the API key."""
 
 
+class LLMQuotaError(LLMError):
+    """HTTP 429 with a Retry-After longer than LLM_MAX_RETRY_WAIT: the provider's daily quota is spent. Never
+    retried; the API answers "daily limit"."""
+
+
 class LLMClient:
     """Unset arguments come from config (i.e. .env)."""
     def __init__(self, base_url: str | None = None, model: str | None = None, api_key: str | None = None,
@@ -32,9 +37,11 @@ class LLMClient:
 
     def generate(self, system: str, prompt: str) -> str:
         self.last_usage = {}  # a failed call leaves no stale count behind
+        cap = {"max_tokens": config.LLM_MAX_TOKENS} if config.LLM_MAX_TOKENS else {}
         data = self._post({
             "temperature": config.LLM_TEMPERATURE,
             "seed": config.LLM_SEED,
+            **cap,
             **self.extra_params,
             "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
@@ -67,6 +74,8 @@ class LLMClient:
                 except ValueError:
                     raise LLMError(f"LLM {self.model}: response is not JSON") from None
             delay = retry_delay(r, attempt)
+            if r.status_code == 429 and delay > config.LLM_MAX_RETRY_WAIT:
+                raise LLMQuotaError(f"LLM {self.model}: HTTP 429, daily quota (retry after {delay:.0f}s)")
             retryable = r.status_code == 429 or r.status_code >= 500
             if not retryable or attempt == config.LLM_MAX_RETRIES \
                     or delay > config.LLM_MAX_RETRY_WAIT:

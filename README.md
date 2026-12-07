@@ -82,6 +82,12 @@ npm run dev                                           # http://localhost:3000
 
 The browser calls only the page's own `/api/ask` and `/api/health`; those call the FastAPI server with `X-API-Secret` when `API_SHARED_SECRET` is set in `.env.local` (server-side only, never sent to the browser). Before the first question the page waits for `/health` (up to ~70 s, "Waking up ScienceFit…"). `npm test` runs its tests (Vitest, `fetch` mocked), `npm run lint` and `npm run build` the rest of CI.
 
+### Deploy (planned, not live yet)
+
+The deploy target is the API on Railway (Dockerfile + `railway.json`; listens on `$PORT`; sleeps when idle), the page on Vercel (root directory `web`), and the index on Qdrant Cloud (copied with `src.migrate`). Production guardrails: a daily LLM token budget (`LLM_DAILY_TOKEN_BUDGET`), a 429 "Daily limit reached" reply that nothing retries, short LLM timeouts (`LLM_TIMEOUT`, `LLM_MAX_RETRIES`, `LLM_MAX_TOKENS`), no Qdrant key over plain http, and REST-only Qdrant so the API can sleep. Step by step, plus the restore command: [docs/configuration.md → Deploy](docs/configuration.md#deploy).
+
+`.github/workflows/qdrant-keepalive.yml` reads the Qdrant Cloud cluster every 3 days, so the free cluster isn't suspended. It needs the Actions secrets `QDRANT_URL` and `QDRANT_API_KEY`. GitHub disables scheduled workflows after 60 days with no repo activity; a push or a manual run resets that.
+
 All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/api.md](docs/api.md).
 
 ## How it works
@@ -193,7 +199,7 @@ docs/                    configuration, API reference, error-analysis traces
 .github/workflows/       CI: pytest, and lint/test/build of web/, on every push and pull request
 ```
 
-Run `pytest` (589 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (637 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 

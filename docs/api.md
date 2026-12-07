@@ -16,7 +16,7 @@ curl http://localhost:8000/health
  "prompt_version": "v1"}
 ```
 
-`status` is `ok` (HTTP **200**) when the models are loaded and the index isn't empty. Otherwise HTTP **503** with the same body: `loading` while the startup thread loads the models; `degraded` on an empty index, an unreadable store (`chunks` 0) or a failed model load. `error` says what failed (`model loading failed: …` for the models; never the URL or key); a failed load is also logged, and the process keeps running so the host sees the 503. `llm` + `prompt_version` show the model and prompt pair. `/health` is always open (no secret). The LLM is not checked, and `/health` itself loads no model. Ollama isn't needed for embeddings.
+`status` is `ok` (HTTP **200**) when the models are loaded and the index isn't empty. Otherwise HTTP **503** with the same body: `loading` while the startup thread loads the models; `degraded` on an empty index or an unreadable store (`chunks` 0). `error` says what failed (never the URL or key). A failed startup load (a model, or the Qdrant connection settings, e.g. a key with an `http://` URL) logs one redacted ERROR line, `model loading failed, exiting: …`, and **exits the process with code 1**, so the host's restart policy fires (Railway: on failure, 3 retries). An empty index is not a failure: the process stays up and `/health` stays 503 `degraded`. `llm` + `prompt_version` show the model and prompt pair. `/health` is always open (no secret). The LLM is not checked, and `/health` itself loads no model. Ollama isn't needed for embeddings.
 
 ## Access: shared secret and CORS
 
@@ -37,7 +37,15 @@ curl -X POST http://localhost:8000/ask \
 | `question` | string | Required, not empty |
 | `top_k` | int, 1 to 10 | Most passages sent to the LLM; default `TOP_K` (5) |
 
-Without the right secret (when one is set) the response is 401 (checked before waiting for the models). While the models aren't ready after `MODEL_READY_WAIT`, or after a failed load, it is 503. Invalid requests get 422. If the LLM fails after its retries, the response is 500.
+Without the right secret (when one is set) the response is 401 (checked before waiting for the models). While the models aren't ready after `MODEL_READY_WAIT`, it is 503. Invalid requests get 422. If the LLM fails after its retries, the response is 500.
+
+**Daily limit: 429.** When the day's token budget (`LLM_DAILY_TOKEN_BUDGET`, UTC day) is spent, or the LLM provider answers 429 with a wait longer than `LLM_MAX_RETRY_WAIT` (its daily quota), `/ask` makes no (further) LLM call and returns HTTP **429**:
+
+```json
+{"detail": "Daily limit reached. Try again tomorrow.", "code": "daily_limit"}
+```
+
+Clients should not retry it: the web page (`web/`) shows the text and never retries, and Streamlit shows the same text. Refusals (off-topic, nothing relevant) make no LLM call, so they are answered even over the limit. The budget counts the provider's reported usage (input + output tokens) after each answer, in the Qdrant collection `usage_daily` (one point per UTC day). If that counter can't be read or written, the error is logged and the question is answered (fail open).
 
 ```json
 {

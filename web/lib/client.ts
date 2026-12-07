@@ -5,8 +5,8 @@ import type { AskResponse } from "./types";
 export const HEALTH_POLL_MS = 3_000;
 export const HEALTH_GIVE_UP_MS = 70_000;
 const HEALTH_REQUEST_MS = 8_000;
-// The route may try the API twice (70 s each) before it answers.
-const ASK_REQUEST_MS = 150_000;
+// The route checks /health (5 s), then may try the API twice (70 s each): up to its maxDuration of 150 s.
+const ASK_REQUEST_MS = 160_000;
 
 export type WakeResult = "ok" | "config" | "timeout";
 export type AskResult = { kind: "answer"; data: AskResponse } | { kind: "error"; error: RouteError };
@@ -16,6 +16,7 @@ export const MESSAGES = {
   starting: "ScienceFit is still starting. Try again in a minute.",
   failed: "Couldn't get an answer. Try again.",
   wakeTimeout: "ScienceFit didn't wake up in time. Try again in a minute.",
+  dailyLimit: "Daily limit reached. Try again tomorrow.",
 };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -72,6 +73,7 @@ export async function askQuestion(question: string): Promise<AskResult> {
 export function errorMessage(error: RouteError): string {
   if (error === "unauthorized" || error === "config") return MESSAGES.setup;
   if (error === "starting") return MESSAGES.starting;
+  if (error === "daily_limit") return MESSAGES.dailyLimit;
   return MESSAGES.failed;
 }
 

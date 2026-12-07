@@ -219,18 +219,45 @@ def test_load_warms_bm25_when_the_search_mode_uses_it(monkeypatch):
     assert rag.store.sparse.calls == [("embed", api.WARM_UP_TEXT)]
 
 
-def test_a_failed_load_is_logged_and_redacted_and_never_raises(monkeypatch, caplog):
+def test_a_failed_load_logs_one_redacted_error_line_and_exits_non_zero(monkeypatch, caplog):
     monkeypatch.setattr(config, "LLM_API_KEY", "gsk_test_fake_key_12345678")
 
     def broken():
         raise RuntimeError("model file missing; auth gsk_test_fake_key_12345678 at https://u:pw@host.example")
-    state = api.Models()
+    exits = []
+    state = api.Models(exit=exits.append)
     with caplog.at_level(logging.ERROR, logger="uvicorn.error"):
         state.load(broken)
+    assert exits == [1]
     assert (state.status, state.rag, state.done.is_set()) == ("failed", None, True)
     assert state.error.startswith("RuntimeError: model file missing")
     assert "gsk_test" not in state.error and "pw@" not in state.error
-    assert "model loading failed: RuntimeError" in caplog.text and "gsk_test" not in caplog.text
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1 and "model loading failed, exiting: RuntimeError" in errors[0].getMessage()
+    assert "gsk_test" not in caplog.text and "pw@" not in caplog.text
+
+
+def test_the_default_exit_ends_the_process_with_code_1():
+    assert api.Models().exit is os._exit
+
+
+def test_a_real_process_exits_non_zero_when_the_startup_load_fails(tmp_path):
+    """The loader thread's exit ends the whole process (uvicorn would otherwise keep serving 503)."""
+    code = ("import time, src.api as a\n"
+            "def broken(): raise RuntimeError('no model')\n"
+            "a.build_rag = broken\n"
+            "a.start_loading(a.Models())\n"
+            "time.sleep(5)\n"
+            "print('still running')")
+    out = subprocess.run([sys.executable, "-c", code], cwd=config.ROOT, capture_output=True, text=True, timeout=30,
+                         env={**os.environ, "QDRANT_URL": "", "QDRANT_API_KEY": ""})
+    assert out.returncode == 1 and "still running" not in out.stdout
+
+
+def test_a_successful_load_never_exits():
+    exits = []
+    api.Models(exit=exits.append).load(LoadableRAG)
+    assert exits == []
 
 
 def test_health_is_503_loading_until_the_models_are_ready():

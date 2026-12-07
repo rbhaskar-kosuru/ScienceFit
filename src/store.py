@@ -15,6 +15,7 @@ import re
 import uuid
 from functools import wraps
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import config
 from .ingest import contextual_header, is_secondhand
@@ -24,6 +25,7 @@ POINT_NAMESPACE = uuid.UUID("5f0c6a52-3c1e-4a8e-9d0b-2a7e1c9b6f41")  # fixed: th
 INTERNAL = ("fingerprint", "meta_hash")  # payload fields for ingest only; not returned with hits
 URL = re.compile(r"\b(?:https?|grpc)://\S+")
 LOCKED_HINT = "stop the API (or any other process using the store) before ingesting, or run Qdrant in Docker"
+PLAIN_HTTP_OK = {"localhost", "127.0.0.1"}  # a key may go over plain http only to this machine
 
 
 class StoreError(RuntimeError):
@@ -58,15 +60,25 @@ def guarded(what: str):
     return wrap
 
 
+def check_transport(url: str, api_key: str) -> None:
+    """Refuse to send a key over plain http (anyone on the path could read it), except to localhost. The message
+    names neither the URL nor the key."""
+    parts = urlsplit(url)
+    if api_key and parts.scheme.lower() != "https" and (parts.hostname or "") not in PLAIN_HTTP_OK:
+        raise StoreError("Qdrant: refusing to send QDRANT_API_KEY over plain http; use an https:// URL "
+                         "(http with a key is allowed only for localhost / 127.0.0.1)")
+
+
 @guarded("opening the store")
 def connect(path: Path | str = config.QDRANT_DIR, url: str | None = None, api_key: str | None = None):
     """A QdrantClient: `url` (default config.QDRANT_URL) for a server, else local mode at `path`
-    (":memory:" for tests)."""
+    (":memory:" for tests). REST only (prefer_grpc=False): gRPC keepalive pings would stop Railway sleeping."""
     from qdrant_client import QdrantClient
     url = config.QDRANT_URL if url is None else url
     api_key = config.QDRANT_API_KEY if api_key is None else api_key
     if url:
-        return QdrantClient(url=url, api_key=api_key or None, timeout=30)
+        check_transport(url, api_key)
+        return QdrantClient(url=url, api_key=api_key or None, timeout=30, prefer_grpc=False)
     if str(path) == ":memory:":
         return QdrantClient(location=":memory:")
     Path(path).mkdir(parents=True, exist_ok=True)
