@@ -9,6 +9,7 @@ describe("friendly error messages", () => {
     expect(errorMessage("failed")).toBe(MESSAGES.failed);
     expect(errorMessage("unreachable")).toBe(MESSAGES.failed);
     expect(errorMessage("daily_limit")).toBe("Daily limit reached. Try again tomorrow.");
+    expect(errorMessage("too_long")).toBe("Questions are limited to 1,000 characters.");
   });
 
   it("wakes the API again only after 503 or a dropped connection", () => {
@@ -17,6 +18,7 @@ describe("friendly error messages", () => {
     expect(needsWake("failed")).toBe(false);
     expect(needsWake("unauthorized")).toBe(false);
     expect(needsWake("daily_limit")).toBe(false);
+    expect(needsWake("too_long")).toBe(false);
   });
 });
 

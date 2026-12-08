@@ -6,6 +6,10 @@ export type RouteError =
   | "unreachable"
   | "config"
   | "failed"
-  | "daily_limit";
+  | "daily_limit"
+  | "too_long";
+
+// Same cap as the API (MAX_QUESTION_CHARS): the input stops here and the route checks it again.
+export const MAX_QUESTION_CHARS = 1_000;
 
 export type RouteErrorBody = { error: RouteError };

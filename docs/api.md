@@ -4,6 +4,8 @@ Start it with `uvicorn src.api:app` (add `--reload` while developing). Stop it b
 
 At startup the API loads the embedder and reranker (FastEmbed, ONNX) in a background thread, so the first `/ask` doesn't pay for them; outside Docker the first start also downloads 610 MB of models. Until they are loaded `/health` says `loading` (503). An `/ask` that arrives during loading waits up to `MODEL_READY_WAIT` (60 s) and then answers, or gets **503** `{"detail": "models not ready"}`. Importing `src.api` loads nothing.
 
+**No interactive docs in production.** `/docs`, `/redoc` and `/openapi.json` return 404 unless `API_DOCS=true` (`true` in any case; local only, never on Railway), so a forgotten variable keeps them off. This page is the reference.
+
 ## GET /health
 
 ```bash
@@ -21,6 +23,7 @@ curl http://localhost:8000/health
 ## Access: shared secret and CORS
 
 - **Shared secret.** With `API_SHARED_SECRET` set, `POST /ask` needs the header `X-API-Secret: <your-secret>`; a missing or wrong value gets **401** `{"detail": "unauthorized"}` (the same reply either way; checked before the body). Blank (default) → `/ask` is open, for local dev. Set the value in the host's secret store, never in a committed file. The Next.js page (`web/`) calls `/ask` server-side from its route handler and sends `X-API-Secret` when its own `API_SHARED_SECRET` is set. Streamlit (`app.py`) sends the header when `API_SHARED_SECRET` is set in its own environment (or its `.env`).
+- **Question cap.** The web page's input stops at 1,000 characters, and its `/api/ask` route checks the length again before calling the API.
 - **CORS.** `CORS_ORIGINS` blank (default) → no CORS middleware: browsers on other sites can't call the API (server-side callers aren't affected). Set (comma-separated) → exactly those origins, methods `GET, POST`, headers `X-API-Secret` and `Content-Type`, no credentials.
 
 ## POST /ask
@@ -34,7 +37,7 @@ curl -X POST http://localhost:8000/ask \
 
 | Request field | Type | Notes |
 |---|---|---|
-| `question` | string | Required, not empty |
+| `question` | string | Required, 1 to 1,000 characters (`MAX_QUESTION_CHARS`) |
 | `top_k` | int, 1 to 10 | Most passages sent to the LLM; default `TOP_K` (5) |
 
 The success body is typed (Pydantic `AskResponse` / `Source` / `Chunk`, the `response_model`); fields a paper doesn't have are left out, not sent as `null`.
@@ -44,7 +47,8 @@ The success body is typed (Pydantic `AskResponse` / `Source` / `Chunk`, the `res
 | Status | When | Body | Web page retries? |
 |---|---|---|---|
 | 401 | `API_SHARED_SECRET` set and the header missing or wrong (checked before the body and before waiting for the models) | `{"detail": "unauthorized"}` | never |
-| 422 | Invalid request (empty `question`, `top_k` out of range) | FastAPI's validation body | never |
+| 422 | `question` over 1,000 characters (checked before the model wait, search or any LLM call) | `{"detail": "Questions are limited to 1,000 characters.", "code": "question_too_long"}` | never (the page shows the text) |
+| 422 | Other invalid request (empty `question`, `top_k` out of range) | FastAPI's validation body | never |
 | 429 | Daily limit (below) | `{"detail": "Daily limit reached. Try again tomorrow.", "code": "daily_limit"}` | never |
 | 502 | The LLM failed after its retries (timeout, HTTP error, bad or empty reply) | `{"detail": "The language model is unavailable. Try again shortly.", "code": "llm_error"}` | once |
 | 503 | Qdrant failed (search) | `{"detail": "The paper index is unavailable. Try again shortly.", "code": "store_error"}` | once |
