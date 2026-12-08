@@ -58,6 +58,9 @@ DESIGN_TIERS = [
     (("cross-sectional", "observational"), "observational"),
 ]
 DEFAULT_DESIGN = "other"
+# Checked by hand where PubMed's types are wrong and the title declares no narrative review, by bare DOI. They beat
+# every other rule. Behm 2017 (Front Physiol) pools effect sizes but PubMed tags it only "Review".
+DESIGN_OVERRIDES = {"10.3389/fphys.2017.00423": "meta_analysis"}
 
 # Q1/Q2 sports-science venues (proxy for Scimago quartile without bundling the CSV). Stored normalized.
 TRUSTED_JOURNALS = {
@@ -421,6 +424,8 @@ def set_designs(papers: list[Paper], pubmed: PubMedClient, old: list[dict]) -> N
             p.design, p.design_source = declared, "keyword"
         elif design := pubmed_design(p.pubtypes):
             p.design, p.design_source = design, "pubmed"
+        if override := DESIGN_OVERRIDES.get(bare_doi(p.doi)):
+            p.design, p.design_source = override, "override"
 
 
 # Population tag (metadata only; retrieval doesn't use it yet). Youth and older phrases are blanked before adult

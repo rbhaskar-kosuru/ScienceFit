@@ -84,7 +84,7 @@ The browser calls only the page's own `/api/ask` and `/api/health`; those call t
 
 ### Deploy (planned, not live yet)
 
-The deploy target is the API on Railway (Dockerfile + `railway.json`; listens on `$PORT`; sleeps when idle), the page on Vercel (root directory `web`), and the index on Qdrant Cloud (copied with `src.migrate`). Production guardrails: a daily LLM token budget (`LLM_DAILY_TOKEN_BUDGET`), a 429 "Daily limit reached" reply that nothing retries, short LLM timeouts (`LLM_TIMEOUT`, `LLM_MAX_RETRIES`, `LLM_MAX_TOKENS`), no Qdrant key over plain http, and REST-only Qdrant so the API can sleep. Step by step, plus the restore command: [docs/configuration.md → Deploy](docs/configuration.md#deploy).
+Deployed (private): the API on Railway (Dockerfile; settings in the Railway dashboard, no `railway.json`; listens on `$PORT`; sleeps when idle), the page on Vercel (root directory `web`), and the index on Qdrant Cloud (copied with `src.migrate`). Production guardrails: a daily LLM token budget (`LLM_DAILY_TOKEN_BUDGET`), a 429 "Daily limit reached" reply that nothing retries, short LLM timeouts (`LLM_TIMEOUT`, `LLM_MAX_RETRIES`, `LLM_MAX_TOKENS`), no Qdrant key over plain http, and REST-only Qdrant so the API can sleep. Step by step, plus the restore command: [docs/configuration.md → Deploy](docs/configuration.md#deploy).
 
 `.github/workflows/qdrant-keepalive.yml` reads the Qdrant Cloud cluster every 3 days, so the free cluster isn't suspended. It needs the Actions secrets `QDRANT_URL` and `QDRANT_API_KEY`. GitHub disables scheduled workflows after 60 days with no repo activity; a push or a manual run resets that.
 
@@ -192,6 +192,7 @@ tests/test_error_analysis.py  sealed set hash, evals/answer/ guard, trace writer
 tests/test_refusal.py    refusal rule (rerank + dense cutoff + floor), refusal question set, sweep rule and changes
 tests/test_store.py      Qdrant store, incremental ingest, --rebuild, embedder prefixes, reranker scores, key safety
 tests/test_api.py        API loads no models at import; startup loading (fakes); /health 200/503/loading; /ask secret; CORS
+tests/test_api_errors.py /ask typed response (golden shape); 502/503/500 safe bodies; prompt-version warning
 tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only
 tests/test_docker.py     compose/Dockerfile/.dockerignore checks, requirements split, migration on in-memory collections
 tests/test_retrieval_eval.py  retrieval-eval metrics, dedupe, anchors, gold-review parsing, B13 replacement
@@ -199,7 +200,7 @@ docs/                    configuration, API reference, error-analysis traces
 .github/workflows/       CI: pytest, and lint/test/build of web/, on every push and pull request
 ```
 
-Run `pytest` (637 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (653 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 
@@ -207,6 +208,7 @@ Run `pytest` (637 tests, no network, no model downloads; CI runs them on every p
 - The library is 100 papers (corpus v1). 28 landmark papers are abstract only (no open full text); the UI marks them "abstract only". Abstracts are dense summaries and still rank high in retrieval for some questions. Four of the 29 search topics (bands/bodyweight, bulking, recomposition, functional training) have no paper yet. Not medical advice.
 - The hosted model runs on a free tier with rate limits, and repeated runs differ even at temperature 0 with a seed.
 - Citation checks verify IDs, not claims. Claim verification is planned.
+- Two meta-analyses carry the design label "systematic review" (`arntz_2022`, `lea_2022`): PubMed tags them only `Systematic Review`. The badge says Systematic review and the quality score is 0.035 lower; they are not yet in `DESIGN_OVERRIDES`.
 - Models sometimes combine numbers from a passage into one it doesn't state.
 - No conversation memory: each question stands alone.
 - The web page keeps no chat history (a reload starts over) and doesn't show supporting quotes yet.

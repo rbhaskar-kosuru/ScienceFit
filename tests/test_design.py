@@ -93,6 +93,15 @@ def test_declared_title_beats_pubmed_which_beats_keywords():
     assert papers[0].pubtypes == ["Meta-Analysis", "Review"]
 
 
+def test_a_hand_checked_override_beats_pubmed_review_for_behm_2017(monkeypatch):
+    behm, other = make("10.3389/fphys.2017.00423", "Strength vs Power Training: A Systematic Review and "
+                       "Meta-Analysis", "1"), make("d2", "Sets", "2")
+    set_designs([behm, other], client(types={"1": (["Journal Article", "Review"], None),
+                                             "2": (["Journal Article", "Review"], None)}), [])
+    assert (behm.design, behm.design_source) == ("meta_analysis", "override")
+    assert (other.design, other.design_source) == ("narrative_review", "pubmed")
+
+
 def test_requests_are_batched_posts_with_tool_and_email():
     c = client(types={"1": (["Review"], "d1"), "2": (["Meta-Analysis"], "d2")})
     set_designs([make("d1", pmid="1"), make("d2", pmid="2")], c, [])

@@ -21,3 +21,5 @@ python -m src.ingest --rebuild
 Citation counts and scores in the snapshot are as of 2026-11-30; they are payload metadata only and don't change the chunks or embeddings.
 
 **Later growth** (new papers, scope v3, another embedder or chunking) becomes corpus v2, with its own snapshot and its own eval numbers. v1 is not edited.
+
+**Corrections after the freeze** (recorded here; `manifest.json` stays as frozen). 2026-12-08: `behm_2017` design `narrative_review` → `meta_analysis` (score 0.7729 → 0.9829, `design_source` `override`), a payload-only change. PubMed tags this meta-analysis only `Review`. Applied in `data/curation_manifest.json` and by `DESIGN_OVERRIDES` in `src/curate.py`. A rebuild from this snapshot needs the same three fields (`design`, `score`, `design_source`) set after the `cp`.

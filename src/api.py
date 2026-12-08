@@ -4,6 +4,7 @@ returns 503 "loading". A failed load logs one redacted ERROR line and exits the 
 restart policy fires (Railway: on failure). An empty index is not a failure: /health stays 503 "degraded".
 Local Qdrant allows one process: stop the API before ingesting."""
 import hmac
+import re
 import logging
 import os
 import threading
@@ -11,6 +12,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Callable
+from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,13 +21,15 @@ from pydantic import BaseModel, Field
 
 from . import config
 from .budget import DAILY_LIMIT_TEXT, DailyLimitReached, make_generate
-from .llm import LLMQuotaError
+from .llm import LLMError, LLMQuotaError
 from .rag import RAG
 from .redact import redact
 from .store import StoreError, VectorStore
 
 SECRET_HEADER = "X-API-Secret"
 WARM_UP_TEXT = "warm up"
+URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.I)  # logs name the service, never the request URL
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
 log = logging.getLogger("uvicorn.error")  # uvicorn prints this logger
 
 
@@ -87,8 +91,23 @@ def start_loading(state: Models) -> threading.Thread:
     return thread
 
 
+def is_local(base_url: str) -> bool:
+    return (urlparse(base_url).hostname or "") in LOCAL_HOSTS
+
+
+def warn_prompt_version() -> bool:
+    """One WARNING when a hosted LLM runs on the code default prompt (v1, tuned for llama3.2:3b) because
+    LLM_PROMPT_VERSION is unset. Names the setting only, never the URL or a key. True if it warned."""
+    if os.getenv("LLM_PROMPT_VERSION") or is_local(config.LLM_BASE_URL):
+        return False
+    log.warning("LLM_PROMPT_VERSION is not set for a hosted LLM (%s): using the code default %s; "
+                "set it explicitly (v2 for gpt-oss-120b)", config.LLM_MODEL, config.LLM_PROMPT_VERSION)
+    return True
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    warn_prompt_version()
     start_loading(models)
     yield
 
@@ -141,6 +160,38 @@ def require_secret(x_api_secret: str | None = Header(None)) -> None:
         raise HTTPException(status_code=401, detail="unauthorized")
 
 
+class Chunk(BaseModel):
+    index: int
+    section: str
+    secondhand: bool
+
+
+class Source(BaseModel):
+    """Fields left out of the payload stay out of the reply (exclude_unset), as before the model existed."""
+    paper_id: str
+    title: str | None = None
+    first_author: str | None = None
+    year: int | None = None
+    journal: str | None = None
+    doi: str | None = None
+    design: str | None = None
+    curated: bool | None = None
+    text_source: str | None = None
+    cited: bool
+    relevance: float
+    chunks: list[Chunk]
+    evidence: str
+    secondhand_passage: bool
+
+
+class AskResponse(BaseModel):
+    answer: str
+    refused: bool
+    sources: list[Source]
+    unverified_citations: list[str]
+    no_citations: bool
+
+
 class Query(BaseModel):
     question: str = Field(min_length=1)
     top_k: int = Field(config.TOP_K, ge=1, le=10)
@@ -184,15 +235,40 @@ def health(store: VectorStore = Depends(get_store), state: Models = Depends(get_
     return JSONResponse(body, status_code=200 if body["status"] == "ok" else 503)
 
 
+def error_reply(status: int, detail: str, code: str) -> JSONResponse:
+    return JSONResponse({"detail": detail, "code": code}, status_code=status)
+
+
 def daily_limit() -> JSONResponse:
     """The reply when the day's token budget or the provider's daily quota is spent (docs/api.md)."""
-    return JSONResponse({"detail": DAILY_LIMIT_TEXT, "code": "daily_limit"}, status_code=429)
+    return error_reply(429, DAILY_LIMIT_TEXT, "daily_limit")
 
 
-@app.post("/ask", dependencies=[Depends(require_secret)], response_model=None)
+# Safe replies for /ask failures: fixed text only, never the exception's message (provider text, URLs).
+LLM_FAILED = (502, "The language model is unavailable. Try again shortly.", "llm_error")
+STORE_FAILED = (503, "The paper index is unavailable. Try again shortly.", "store_error")
+INTERNAL = (500, "Something went wrong.", "internal_error")
+
+
+def failure(e: Exception) -> JSONResponse:
+    """LLMError → 502, StoreError → 503, anything else → 500; logged here with the message redacted."""
+    if isinstance(e, LLMError):
+        status, detail, code = LLM_FAILED
+    elif isinstance(e, StoreError):
+        status, detail, code = STORE_FAILED
+    else:
+        status, detail, code = INTERNAL
+    log.error("/ask failed (%s): %s", status, URL.sub("<url>", safe_error(e)))
+    return error_reply(status, detail, code)
+
+
+@app.post("/ask", dependencies=[Depends(require_secret)], response_model=AskResponse,
+          response_model_exclude_unset=True)
 def ask(q: Query, rag: RAG = Depends(get_rag)) -> dict | JSONResponse:
     try:
         return rag.ask(q.question, top_k=q.top_k)
     except (DailyLimitReached, LLMQuotaError) as e:
         log.warning("daily limit: %s", type(e).__name__)
         return daily_limit()
+    except Exception as e:  # every failure gets a safe body; see failure()
+        return failure(e)
