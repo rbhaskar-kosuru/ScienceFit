@@ -1,0 +1,9 @@
+paper_id,included,design,design_source,title_says,pubmed_says,markers_says,disagree,llm_says
+arntz_2022,True,meta_analysis,title,meta_analysis,systematic_review,meta_analysis,pubmed,
+aslam_2025,True,narrative_review,pubmed,,narrative_review,systematic_review,markers,
+bazvalle_2022,True,meta_analysis,markers,systematic_review,,meta_analysis,title,
+behm_2023,True,narrative_review,title,narrative_review,meta_analysis,,pubmed,
+lea_2022,True,meta_analysis,title,meta_analysis,systematic_review,meta_analysis,pubmed,
+schoenfeld_2021,True,narrative_review,pubmed,,narrative_review,rct,markers,
+vieira_2022,False,meta_analysis,pubmed,systematic_review,meta_analysis,systematic_review,title,
+wernbom_2007,False,narrative_review,pubmed,,narrative_review,systematic_review,markers,

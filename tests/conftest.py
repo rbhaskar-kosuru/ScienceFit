@@ -8,7 +8,7 @@ import pytest
 BLANKED = ("LLM_BASE_URL", "LLM_MODEL", "LLM_PROMPT_VERSION", "LLM_API_KEY", "LLM_EXTRA_PARAMS",
            "OPENALEX_API_KEY", "OPENALEX_MAILTO", "QDRANT_URL", "QDRANT_API_KEY",
            "API_SHARED_SECRET", "CORS_ORIGINS", "LLM_TIMEOUT", "LLM_MAX_RETRIES", "LLM_MAX_RETRY_WAIT",
-           "LLM_MAX_TOKENS", "LLM_DAILY_TOKEN_BUDGET", "PORT")
+           "LLM_MAX_TOKENS", "LLM_DAILY_TOKEN_BUDGET", "PORT", "DESIGN_LLM_TIEBREAK")
 for name in BLANKED:
     os.environ[name] = ""
 
@@ -52,6 +52,13 @@ def no_real_models_at_api_startup(monkeypatch):
     def real_models():
         raise AssertionError("tests must not load real models: monkeypatch src.api.build_rag")
     monkeypatch.setattr(api, "build_rag", real_models)
+
+
+@pytest.fixture(autouse=True)
+def no_committed_design_audit(monkeypatch, tmp_path):
+    """curate writes evals/design/conflicts.csv (committed); a test run writes a temp copy instead."""
+    from src import config
+    monkeypatch.setattr(config, "DESIGN_CONFLICTS", tmp_path / "design_conflicts.csv")
 
 
 @pytest.fixture(autouse=True)

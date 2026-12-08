@@ -45,6 +45,12 @@ describe("other card text", () => {
     expect(cleanJournal("Tests & Trials")).toBe("Tests & Trials");
   });
 
+  it("labels scoping reviews by design, once", () => {
+    expect(designLabel("scoping_review")).toBe("Scoping review");
+    expect(labels(source({ paper_id: "a_2020", design: "scoping_review", evidence: "scoping_review" })))
+      .toEqual(["Retrieved, not cited", "Scoping review"]);
+  });
+
   it("labels unknown designs readably", () => {
     expect(designLabel("case_series")).toBe("Case series");
     expect(designLabel(undefined)).toBe("");

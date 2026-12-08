@@ -12,6 +12,7 @@ PAPERS_DIR = DATA_DIR / "papers"
 XML_DIR = DATA_DIR / "xml"  # Europe PMC JATS full text, one file per included paper (src/fulltext.py)
 ABSTRACTS_DIR = DATA_DIR / "abstracts"  # <paper_id>.txt for papers with no full text or PDF (text_source "abstract")
 LLM_CHECK_CACHE = DATA_DIR / "llm_check.json"  # LLM scope labels by OpenAlex ID + tokens per day (src/scope_check.py)
+DESIGN_LLM_CACHE = DATA_DIR / "design_llm.json"  # LLM design tiebreaks by paper id + prompt hash (src/design_llm.py)
 QDRANT_DIR = DATA_DIR / "qdrant"  # Qdrant local mode (on disk); one process at a time: stop the API before ingesting
 MODEL_CACHE_DIR = Path(os.getenv("FASTEMBED_CACHE_DIR") or ROOT / ".cache" / "fastembed")  # ONNX models (gitignored)
 MANIFEST_PATH = DATA_DIR / "curation_manifest.json"
@@ -139,6 +140,7 @@ CURATE_SCOPE = (
     "and weight-loss or obesity diet trials without resistance training that measure only fat or body weight."
 )
 GATE_AUDIT_DIR = ROOT / "evals" / "runs"  # gate_audit_<date>.csv per curate run (gitignored: holds abstracts)
+DESIGN_CONFLICTS = ROOT / "evals" / "design" / "conflicts.csv"  # design audit per curate run: ids + sources, no text
 CURATE_QUERIES = [  # several angles so volume, frequency, load, etc. are all covered
     "resistance training hypertrophy",
     "training volume sets hypertrophy",
@@ -188,3 +190,6 @@ CURATE_LLM_OVERRIDES = {
     "https://openalex.org/W4317425954": {"label": "in", "reason": "plyometrics is in CURATE_SCOPE (decided 2026-11-29)"},
 }
 CITATION_CAP = 50                  # citations/year that earns the full citation score (log-scaled)
+# Study design (src/design.py): for papers whose title, PubMed types and text markers disagree, ask the configured LLM
+# and use its label when valid. Off: measured on evals/design/labels_v1.csv, see docs/configuration.md.
+DESIGN_LLM_TIEBREAK = (os.getenv("DESIGN_LLM_TIEBREAK") or "").strip().lower() in {"1", "true", "yes", "on"}

@@ -20,7 +20,8 @@ AUTHOR_CITATION = re.compile(r"[A-Z][\w'’-]+.*(?:\bet al\b|\b(?:19|20)\d{2}[a-
 NOT_CITATION = re.compile(r"[<>=%±]")  # statistics: [P < 0.05], [n = 12], [95% CI 1.1–2.3]
 SOURCE_FIELDS = ("title", "first_author", "year", "journal", "doi", "design", "curated", "text_source")
 WORD = re.compile(r"[a-z0-9]+")
-LABELLED_DESIGNS = ("narrative_review", "position_stand")  # summarise other studies by design: labelled as such
+# Summarise other studies by design: labelled as such
+LABELLED_DESIGNS = ("narrative_review", "scoping_review", "position_stand")
 
 
 class RAG:
@@ -162,8 +163,9 @@ def sources(hits: list[dict], cited: set[str]) -> list[dict]:
 
 def evidence(design: str | None) -> str:
     """Paper-level label from the study design only, so one paper gets the same label in every answer:
-    "narrative_review", "position_stand", or "primary" (everything else, including meta-analyses and systematic
-    reviews, which pool data). Which passages were sent varies per answer: that is `secondhand_passage`."""
+    "narrative_review", "scoping_review", "position_stand", or "primary" (everything else, including meta-analyses
+    and systematic reviews, which pool data). Which passages were sent varies per answer: that is
+    `secondhand_passage`."""
     return design if design in LABELLED_DESIGNS else "primary"
 
 

@@ -360,6 +360,16 @@ class PaperLoader:
         return "\f\n".join((page.extract_text() or "") for page in reader.pages)  # form feeds mark page ends for tables
 
 
+def design_warnings(records: list[dict]) -> list[str]:
+    """Included papers the curate design audit flagged: title, PubMed types and text markers disagree. Never blocks."""
+    lines = []
+    for r in manifest.included(records):
+        if r.get("design_conflict"):
+            disagree = ", ".join((r.get("design_evidence") or {}).get("disagree", [])) or "?"
+            lines.append(f"  {r['paper_id']}: {r.get('design')} ({r.get('design_source')}); disagree: {disagree}")
+    return lines
+
+
 def fingerprint(paper_id: str, source: str, chunks: list[str], sections: list[str], meta: dict,
                 embed_model: str = config.EMBED_MODEL) -> str:
     """What the paper's vectors depend on: text source, the embedded text (contextual header + chunk: covers the
@@ -417,6 +427,8 @@ def ingest_all(papers_dir: Path = config.PAPERS_DIR, records: list[dict] | None 
     loader, chunker = PaperLoader(papers_dir, records, xml_dir, abstracts_dir), make_chunker()
     if warnings := loader.warnings():
         print("Warning: these PDFs are NOT ingested:\n" + "\n".join(warnings))
+    if conflicts := design_warnings(loader.records):
+        print("Warning: design audit (ingested anyway; check the label):\n" + "\n".join(conflicts))
     counts = dict.fromkeys(("added", "changed", "metadata", "deleted", "unchanged"), 0)
     previous = store.target(alias)
     rebuild = rebuild or not store.exists(alias) or not store.has_sparse(alias)  # a dense-only index can't take BM25

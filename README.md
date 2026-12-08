@@ -92,7 +92,7 @@ All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/a
 
 ## How it works
 
-1. **Curate** (`src/curate.py`, `src/fulltext.py`, `src/scope_check.py`). Searches OpenAlex with 29 queries (open access or not), drops off-topic papers with keyword rules, scores the rest (40% citations, 35% study design, 25% journal) and cuts those below 0.65. An LLM (`gpt-oss-120b`) then labels each remaining paper in or out of scope; labels are cached, and a paper already in the library is never dropped by it, only listed for review. Walking best score first, papers are added until the library has 100. Each gets the best text available: the publisher's JATS XML from Europe PMC, else an open-access PDF (OpenAlex's links, then Unpaywall's), else the abstract. Full text comes first: an abstract-only paper enters only at a score of 0.85 or more, and if it was screened on its title alone, the gate and the LLM check run again on its PubMed abstract. Study design comes from a title that declares it, then PubMed publication types, then keywords. The title goes first because PubMed tags a narrative review in this library as a meta-analysis.
+1. **Curate** (`src/curate.py`, `src/fulltext.py`, `src/scope_check.py`). Searches OpenAlex with 29 queries (open access or not), drops off-topic papers with keyword rules, scores the rest (40% citations, 35% study design, 25% journal) and cuts those below 0.65. An LLM (`gpt-oss-120b`) then labels each remaining paper in or out of scope; labels are cached, and a paper already in the library is never dropped by it, only listed for review. Walking best score first, papers are added until the library has 100. Each gets the best text available: the publisher's JATS XML from Europe PMC, else an open-access PDF (OpenAlex's links, then Unpaywall's), else the abstract. Full text comes first: an abstract-only paper enters only at a score of 0.85 or more, and if it was screened on its title alone, the gate and the LLM check run again on its PubMed abstract. Study design is a rule over the title, PubMed publication types and design markers in the stored text (pooled effect sizes, forest plot, PRISMA…), with the evidence kept per paper. Papers whose sources disagree are flagged in `evals/design/conflicts.csv` and in ingest's warnings.
 2. **Ingest** (`src/ingest.py`, `src/jats.py`). Reads the publisher's structured full text (JATS XML from Europe PMC) when the paper has it, so sections, tables and references come labelled; otherwise reads the PDF, strips front matter and references and labels sections from headings; otherwise uses the abstract, and the UI marks those sources "abstract only". Then it packs whole paragraphs into chunks of up to 200 tokens that never cross a section (`src/chunking.py`): long paragraphs split at sentence ends, tables kept whole up to 450 tokens. Each chunk is embedded (`nomic-embed-text-v1.5` on FastEmbed) with its paper title and section, because "we found…" means little without them, and stored in Qdrant next to a BM25 keyword vector of the same text (FastEmbed `Qdrant/bm25`; Qdrant applies IDF). Ingest is incremental: a fingerprint per paper (text source, text, chunking, embedder, BM25 setup) means only new or changed papers are embedded and dropped papers deleted. `--rebuild` builds a new collection and switches the alias to it only when it is complete, so a failed run keeps the old index.
 3. **Retrieve** (`src/rag.py`, `src/rerank.py`). Vector search (exact, in Qdrant local mode; `SEARCH_MODE = "dense"`, the default; `bm25` and `hybrid` are switches, see below) returns the 100 closest chunks, at most 4 per paper go on, and a cross-encoder (`ms-marco-MiniLM-L-6-v2` on FastEmbed) reranks up to 20. Vector search matches topic; the cross-encoder reads question and passage together, so it ranks passages that answer the question higher. Introductions rank lower, because they mostly describe other studies.
 4. **Answer** (`src/prompts.py`, `src/llm.py`). The top 5 passages, at most 2 per paper, go to the model with a list of allowed citation IDs. Passages carry an ID and a section but no title, so there is no header to copy. With no passage above the threshold, the model isn't called.
@@ -139,6 +139,8 @@ app.py                   Streamlit UI
 web/                     Next.js chat page: route handlers call the API server-side (see web/.env.example)
 src/config.py            settings and their defaults
 src/curate.py            OpenAlex search, relevance gate, study design, scoring, text sources (XML, PDF, abstract)
+src/design.py            study design rule: title, PubMed types, text markers; audit of disagreeing sources
+src/design_llm.py        LLM design tiebreaker for flagged papers (off by default, cached)
 src/scope_check.py       LLM scope check: prompt, parser, cache, daily token budget
 src/manifest.py          list of judged papers, shared by curate and ingest; metadata-only snapshots
 src/fulltext.py          PMCID lookup (incl. Europe PMC by DOI), Europe PMC full-text XML, Unpaywall PDF links
@@ -153,6 +155,7 @@ src/eval_questions.py    retrieval-eval question sets: generated (LLM, cached), 
 src/eval_replace.py      retrieval eval: swaps generated questions about methods or intros (B13)
 src/eval_v2.py           retrieval eval v2 sets: real R1–R50 + gold review, 20 new held-out questions
 src/eval_retrieval.py    retrieval eval: paper-level recall/MRR/nDCG, ablations, sweeps, rerankers
+src/eval_design.py       design labelled set (evals/design/labels_v1.csv) and the rule's accuracy
 src/eval_chunks.py       chunking comparison: paragraph-chunk collections vs 800/150-character chunks, same metrics
 src/eval_hybrid.py       search-mode comparison: dense vs BM25 vs hybrid, the decision rule, per-question changes
 src/eval_refusal.py      refusal-threshold sweep: good questions vs a refusal set, the rule, trade-off, candidate B
@@ -164,7 +167,7 @@ src/prompts.py           prompts v1 to v5
 src/llm.py               OpenAI-compatible client
 src/redact.py            strips API keys from error text
 src/api.py               FastAPI: /ask, /health
-src/migrate.py           copy the local Qdrant index into a Qdrant server (dense + BM25 vectors, no re-embedding)
+src/migrate.py           copy the local Qdrant index into a Qdrant server (dense + BM25 vectors, no re-embedding); --payloads for labels only
 Dockerfile               API image, models baked in
 docker-compose.yml       API + Qdrant server
 corpus/v1/               frozen corpus v1: manifest snapshot (metadata only) and how to rebuild it
@@ -180,6 +183,7 @@ tests/test_jats.py       JATS parsing, full-text fetch, XML-or-PDF fallback
 tests/test_corpus.py     text-source order, total target, LLM check, TNF guard, "abstract only"
 tests/test_sections.py   section labels, second-hand flag
 tests/test_design.py     study design
+tests/test_design_audit.py design audit, LLM tiebreaker, labelled set
 tests/test_gate.py       relevance gate, audit, population tag
 tests/test_sources.py    evidence labels on sources
 tests/test_llm.py        LLM client, prompts, eval output
@@ -200,15 +204,15 @@ docs/                    configuration, API reference, error-analysis traces
 .github/workflows/       CI: pytest, and lint/test/build of web/, on every push and pull request
 ```
 
-Run `pytest` (653 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (710 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 
-- A narrative review's summary of other studies can still be presented as its own finding; the UI labels narrative reviews, position stands and second-hand passages, but the answer text doesn't.
+- A narrative review's summary of other studies can still be presented as its own finding; the UI labels narrative reviews, scoping reviews, position stands and second-hand passages, but the answer text doesn't.
 - The library is 100 papers (corpus v1). 28 landmark papers are abstract only (no open full text); the UI marks them "abstract only". Abstracts are dense summaries and still rank high in retrieval for some questions. Four of the 29 search topics (bands/bodyweight, bulking, recomposition, functional training) have no paper yet. Not medical advice.
 - The hosted model runs on a free tier with rate limits, and repeated runs differ even at temperature 0 with a seed.
 - Citation checks verify IDs, not claims. Claim verification is planned.
-- Two meta-analyses carry the design label "systematic review" (`arntz_2022`, `lea_2022`): PubMed tags them only `Systematic Review`. The badge says Systematic review and the quality score is 0.035 lower; they are not yet in `DESIGN_OVERRIDES`.
+- Study design is a rule, checked against a labelled set (`evals/design/labels_v1.csv`) whose 8 unclear labels are confirmed; the 92 clear ones come from the same hand as the rule. Six included papers are flagged because their sources disagree (`evals/design/conflicts.csv`).
 - Models sometimes combine numbers from a passage into one it doesn't state.
 - No conversation memory: each question stands alone.
 - The web page keeps no chat history (a reload starts over) and doesn't show supporting quotes yet.
