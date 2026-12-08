@@ -6,6 +6,7 @@ export type CardTag = { label: string; tone: TagTone };
 const DESIGN_LABELS: Record<string, string> = {
   meta_analysis: "Meta-analysis",
   systematic_review: "Systematic review",
+  scoping_review: "Scoping review",
   rct: "Randomized controlled trial",
   narrative_review: "Narrative review",
   position_stand: "Position stand",
@@ -15,6 +16,7 @@ const DESIGN_LABELS: Record<string, string> = {
 
 const EVIDENCE_LABELS: Record<string, string> = {
   narrative_review: "Narrative review",
+  scoping_review: "Scoping review",
   position_stand: "Position stand",
 };
 

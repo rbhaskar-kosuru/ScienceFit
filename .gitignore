@@ -10,6 +10,8 @@ data/curation_manifest.json
 data/curation_manifest.tmp
 data/llm_check.json
 data/llm_check.tmp
+data/design_llm.json
+data/design_llm.tmp
 
 # FastEmbed model cache (config.MODEL_CACHE_DIR)
 .cache/

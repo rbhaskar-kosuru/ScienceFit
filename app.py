@@ -35,7 +35,8 @@ def ask(question: str) -> dict:
         return {"answer": text, "refused": True, "sources": [], "unverified_citations": [], "no_citations": False}
 
 
-EVIDENCE_LABELS = {"narrative_review": "narrative review", "position_stand": "position stand"}
+EVIDENCE_LABELS = {"narrative_review": "narrative review", "scoping_review": "scoping review",
+                   "position_stand": "position stand"}
 SECONDHAND_PASSAGE = "this passage retells other studies"
 ABSTRACT_ONLY = "abstract only"  # text_source "abstract": the library has no full text or PDF for this paper
 

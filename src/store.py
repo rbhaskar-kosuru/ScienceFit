@@ -254,9 +254,12 @@ class VectorStore:
             pass
 
 
+SECONDHAND_DESIGNS = ("narrative_review", "scoping_review")  # no findings of their own: every chunk is second-hand
+
+
 def chunk_payloads(paper_id: str, chunks: list[str], meta: dict, sections: list[str], fingerprint: str = "",
                    meta_hash: str = "") -> list[dict]:
-    narrative = meta.get("design") == "narrative_review"  # no findings of its own: every chunk is second-hand
+    narrative = meta.get("design") in SECONDHAND_DESIGNS
     return [{**meta, "paper": paper_id, "chunk_index": i, "section": sec,
              "secondhand": narrative or is_secondhand(c, sec), "text": c,
              "fingerprint": fingerprint, "meta_hash": meta_hash}

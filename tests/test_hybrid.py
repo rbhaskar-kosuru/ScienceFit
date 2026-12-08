@@ -249,3 +249,58 @@ def test_search_mode_is_restored_after_a_run():
 def test_results_table_holds_numbers_and_latency_only():
     lines = eh.table({"dense": mode_run(0.8, 0.65)}, "tuning")
     assert lines[2].startswith("| dense | 0.800 | 0.700 | 0.500 |") and "90 (5 search)" in lines[2]
+
+
+# --- payload-only sync (the post-merge design-label command) ---
+
+
+def relabel(client, paper: str, design: str, score: float) -> None:
+    pts = migrate.paper_points(client, "c_v1__built", paper)
+    client.set_payload("c_v1__built", payload={"design": design, "score": score, "secondhand": False},
+                       points=[p.id for p in pts])
+
+
+def test_payload_sync_copies_only_the_named_papers_and_leaves_vectors_alone(hybrid_source):
+    target = QdrantClient(location=":memory:")
+    migrate.migrate(hybrid_source, target, alias=ALIAS)
+    relabel(hybrid_source, "p_2021", "meta_analysis", 0.83)
+    relabel(hybrid_source, "p_2022", "rct", 0.7)  # changed locally but not named: must not reach the target
+    pid = point_id("p_2021", 0)
+    before = target.retrieve("c_v1__built", [pid], with_vectors=True)[0].vector
+    report = migrate.sync_payloads(hybrid_source, target, ["p_2021"], alias=ALIAS)
+    assert report == [{"paper": "p_2021", "points": 2, "design": ["meta_analysis"], "score": [0.83], "secondhand": 0}]
+    assert target.retrieve("c_v1__built", [pid], with_vectors=True)[0].vector == before
+    assert all("design" not in p.payload for p in migrate.paper_points(target, "c_v1__built", "p_2022"))
+
+
+def test_payload_sync_writes_nothing_when_points_differ(hybrid_source):
+    target = QdrantClient(location=":memory:")
+    migrate.migrate(hybrid_source, target, alias=ALIAS)
+    relabel(hybrid_source, "p_2021", "meta_analysis", 0.83)
+    target.delete("c_v1__built", points_selector=models.PointIdsList(points=[point_id("p_2020", 0)]))
+    with pytest.raises(StoreError, match="point counts differ"):
+        migrate.sync_payloads(hybrid_source, target, ["p_2021"], alias=ALIAS)
+    with pytest.raises(StoreError, match="no_such_2020 has 0 local points"):
+        migrate.sync_payloads(hybrid_source, hybrid_source, ["no_such_2020"], alias=ALIAS)
+    assert all("design" not in p.payload for p in migrate.paper_points(target, "c_v1__built", "p_2021"))
+
+
+def test_payload_command_uses_qdrant_url_and_its_key_and_prints_each_paper(hybrid_source, monkeypatch, capsys):
+    target = QdrantClient(location=":memory:")
+    migrate.migrate(hybrid_source, target, alias=ALIAS)
+    relabel(hybrid_source, "p_2021", "meta_analysis", 0.83)
+    calls = []
+
+    def fake_connect(path=None, url=None, api_key=None):
+        calls.append((url, api_key))
+        return hybrid_source if url == "" else target
+    monkeypatch.setattr(migrate, "connect", fake_connect)
+    monkeypatch.setattr(hybrid_source, "close", lambda: None)
+    monkeypatch.setattr(config, "QDRANT_URL", "https://cluster.example:6333")
+    monkeypatch.setattr(config, "QDRANT_API_KEY", "fake-key")
+    monkeypatch.setattr(config, "COLLECTION", ALIAS)
+    monkeypatch.setattr("sys.argv", ["migrate", "--payloads", "p_2021"])
+    migrate.main()
+    assert calls == [("", None), ("https://cluster.example:6333", "fake-key")]
+    out = capsys.readouterr().out
+    assert "'paper': 'p_2021'" in out and "'design': ['meta_analysis']" in out and "fake-key" not in out

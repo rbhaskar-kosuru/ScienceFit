@@ -16,10 +16,10 @@ def by_id(res):
 
 # --- Rules ---
 
-EVIDENCE = {"primary", "narrative_review", "position_stand"}
+EVIDENCE = {"primary", "narrative_review", "scoping_review", "position_stand"}
 
 
-@pytest.mark.parametrize("design", ["narrative_review", "position_stand"])
+@pytest.mark.parametrize("design", ["narrative_review", "scoping_review", "position_stand"])
 def test_review_designs_are_labelled_by_design_whatever_their_chunks(design):
     for flag in (True, False):
         src = by_id(ask(hit("a_2020", 0, design=design, secondhand=flag)))["a_2020"]

@@ -18,7 +18,7 @@ from dataclasses import dataclass, asdict, field
 
 import requests
 
-from . import config, fulltext, jats, manifest
+from . import config, design, design_llm, fulltext, jats, manifest
 from .redact import redact
 
 OPENALEX = "https://api.openalex.org/works"
@@ -31,18 +31,18 @@ FIELDS = ("id,doi,ids,title,publication_year,cited_by_count,authorships,primary_
 # Evidence tier of each study design (35% of the score).
 DESIGN_WEIGHTS = {
     "meta_analysis": 1.0, "systematic_review": 0.9, "rct": 0.8, "position_stand": 0.6, "cohort": 0.5,
-    "narrative_review": 0.4, "observational": 0.4, "other": 0.3,
+    "scoping_review": 0.5, "narrative_review": 0.4, "observational": 0.4, "other": 0.3,
 }
 # PubMed publication types → design, first match wins. "Review" therefore means neither systematic nor meta-analysis.
 PUBMED_DESIGNS = [
     ("meta_analysis", {"Meta-Analysis", "Network Meta-Analysis"}),
+    ("scoping_review", {"Scoping Review"}),
     ("systematic_review", {"Systematic Review"}),
     ("rct", {"Randomized Controlled Trial"}),
     ("position_stand", {"Practice Guideline", "Guideline", "Consensus Development Conference"}),
     ("narrative_review", {"Review"}),
 ]
-# What a title declares the paper to be. Beats PubMed, which tags some narrative reviews "Meta-Analysis" and some
-# position stands just "Review".
+# What a title declares the paper to be (src/design.py reads titles for the rule; these feed the keyword fallback).
 DECLARED_DESIGNS = [
     (("narrative review",), "narrative_review"),
     (("position stand", "position statement", "consensus statement"), "position_stand"),
@@ -52,15 +52,16 @@ TITLE_DESIGNS = [*DECLARED_DESIGNS, (("consensus",), "position_stand")]
 # ...then keywords scanned from the title, then title + abstract, best evidence first.
 DESIGN_TIERS = [
     (("meta-analysis", "meta analysis"), "meta_analysis"),
+    (("scoping review",), "scoping_review"),
     (("systematic review",), "systematic_review"),
     (("randomized", "randomised", "rct"), "rct"),
     (("cohort", "longitudinal", "prospective"), "cohort"),
     (("cross-sectional", "observational"), "observational"),
 ]
 DEFAULT_DESIGN = "other"
-# Checked by hand where PubMed's types are wrong and the title declares no narrative review, by bare DOI. They beat
-# every other rule. Behm 2017 (Front Physiol) pools effect sizes but PubMed tags it only "Review".
-DESIGN_OVERRIDES = {"10.3389/fphys.2017.00423": "meta_analysis"}
+# True exceptions checked by hand, by bare DOI: design labels the rule in src/design.py gets wrong. They beat every
+# other source. Empty: behm_2017 (PubMed "Review" only) is now caught by its title.
+DESIGN_OVERRIDES: dict[str, str] = {}
 
 # Q1/Q2 sports-science venues (proxy for Scimago quartile without bundling the CSV). Stored normalized.
 TRUSTED_JOURNALS = {
@@ -149,20 +150,13 @@ def term_pattern(terms) -> re.Pattern:
 
 
 DESIGN_PATTERNS = [(term_pattern(keywords), name) for keywords, name in DESIGN_TIERS]
-DECLARED_PATTERNS = [(term_pattern(keywords), name) for keywords, name in DECLARED_DESIGNS]
 TITLE_PATTERNS = [(term_pattern(keywords), name) for keywords, name in TITLE_DESIGNS]
 REVIEW_TITLE = re.compile(r"\breview\b")
-STRUCTURED_REVIEW = re.compile(r"\b(?:scoping|umbrella) review\b")
+UMBRELLA_REVIEW = re.compile(r"\bumbrella review\b")
 
 
 def first_match(patterns: list, text: str) -> str | None:
     return next((name for pattern, name in patterns if pattern.search(text)), None)
-
-
-def declared_design(title: str) -> str | None:
-    """"…: A Narrative Review" → narrative_review. None if the title also says systematic review, meta-analysis, RCT…"""
-    title = title.lower()
-    return None if first_match(DESIGN_PATTERNS, title) else first_match(DECLARED_PATTERNS, title)
 
 
 def keyword_design(title: str, text: str) -> str:
@@ -172,7 +166,7 @@ def keyword_design(title: str, text: str) -> str:
     if design := first_match(TITLE_PATTERNS, title) or first_match(DESIGN_PATTERNS, title):
         return design
     if REVIEW_TITLE.search(title):
-        return "systematic_review" if STRUCTURED_REVIEW.search(title) else "narrative_review"
+        return "systematic_review" if UMBRELLA_REVIEW.search(title) else "narrative_review"
     return first_match(DESIGN_PATTERNS, text) or DEFAULT_DESIGN
 
 
@@ -209,7 +203,9 @@ class Paper:
     reason: str | None = None  # why it's excluded; None when included
     pmid: str | None = None
     pubtypes: list[str] = field(default_factory=list)  # PubMed publication types
-    design_source: str = "keyword"  # or "pubmed"
+    design_source: str = "keyword"  # title / markers / pubmed / keyword / llm / override (src/design.py)
+    design_evidence: dict = field(default_factory=dict)  # what title, PubMed and text markers said (counts, no text)
+    design_conflict: bool = False  # the audit: those sources disagree with the design (design_evidence["disagree"])
     population: str = "unknown"  # best keyword guess: youth / adult / older / mixed / unknown. Metadata only
     gate_pass: bool | None = None  # relevance gate decision; None = not judged yet
     gate_include: list[str] = field(default_factory=list)  # include terms the gate matched
@@ -397,15 +393,32 @@ def bare_doi(doi: str | None) -> str:
     return re.sub(r"^https?://(?:dx\.)?doi\.org/", "", (doi or "").strip(), flags=re.I).lower()
 
 
-def set_designs(papers: list[Paper], pubmed: PubMedClient, old: list[dict]) -> None:
-    """Set each paper's design from its declared title, else PubMed types, else keep the keyword design.
-    Types already in the manifest are reused. Manifest papers OpenAlex has no PMID for are looked up by DOI. A PMID
-    whose DOI is a different paper's is dropped. PubMed errors propagate: a silent fallback would change scores."""
+def set_designs(papers: list[Paper], pubmed: PubMedClient, old: list[dict], dirs: dict | None = None,
+                tiebreak=None) -> None:
+    """Fetch PubMed types, then set each paper's design by the rule in src/design.py from its title, the types and
+    markers in its stored text (the manifest record's XML/PDF/abstract under `dirs`, else the OpenAlex abstract).
+    Papers whose sources disagree are flagged; with config.DESIGN_LLM_TIEBREAK (or a `tiebreak`), the LLM's label
+    replaces the rule's for them. DESIGN_OVERRIDES beat everything."""
+    fetch_pubtypes(papers, pubmed, old)
+    if tiebreak is None and config.DESIGN_LLM_TIEBREAK:
+        from .design_llm import Tiebreaker
+        tiebreak = Tiebreaker()
+    cached = {record_key(r): r for r in old}
+    for p in papers:
+        record = cached.get(p.key(), {})
+        sections, source = design.stored_text(record, dirs) if record.get("paper_id") else ([], None)
+        assign_design(p, sections or [("abstract", p.abstract)], source or "openalex", tiebreak)
+
+
+def fetch_pubtypes(papers: list[Paper], pubmed: PubMedClient, old: list[dict]) -> None:
+    """PubMed types for each paper. Types already in the manifest are reused. Manifest papers OpenAlex has no PMID for
+    are looked up by DOI. A PMID whose DOI is a different paper's is dropped. PubMed errors propagate: a silent
+    fallback would change scores."""
     cached = {record_key(r): r for r in old}
     todo = []
     for p in papers:
         record = cached.get(p.key(), {})
-        if record.get("design_source") == "pubmed":
+        if record.get("pmid") and record.get("pubtypes"):
             p.pmid, p.pubtypes = record["pmid"], record["pubtypes"]
             continue
         if not p.pmid and p.doi and record:
@@ -419,13 +432,25 @@ def set_designs(papers: list[Paper], pubmed: PubMedClient, old: list[dict]) -> N
             p.pmid = None
         else:
             p.pubtypes = summary["pubtypes"]
-    for p in papers:
-        if declared := declared_design(p.title):
-            p.design, p.design_source = declared, "keyword"
-        elif design := pubmed_design(p.pubtypes):
-            p.design, p.design_source = design, "pubmed"
-        if override := DESIGN_OVERRIDES.get(bare_doi(p.doi)):
-            p.design, p.design_source = override, "override"
+
+
+def assign_design(p: Paper, sections: list[tuple[str, str]], text_source: str, tiebreak=None) -> None:
+    """Design, source, evidence and conflict flag from the rule; `p.design` comes in as the keyword design."""
+    text = " ".join(t for _, t in sections)
+    ev = design.evidence(p.title, pubmed_design(p.pubtypes), text, p.design, text_source)
+    p.design, p.design_source = design.decide(ev)
+    disagree = design.disagreeing(ev, p.design)
+    p.design_conflict = bool(disagree)
+    p.design_evidence = {**ev.as_dict(), "rule": p.design, "disagree": disagree}
+    if disagree and tiebreak is not None:
+        query = design_llm.Query(p.paper_id or p.openalex_id, p.title,
+                                 design.section_text(sections, ("abstract",), design_llm.MAX_ABSTRACT),
+                                 design.section_text(sections, ("methods",), design_llm.MAX_METHODS))
+        if answer := tiebreak(query):
+            p.design, p.design_source = answer["design"], "llm"
+            p.design_evidence["llm"] = answer
+    if override := DESIGN_OVERRIDES.get(bare_doi(p.doi)):
+        p.design, p.design_source = override, "override"
 
 
 # Population tag (metadata only; retrieval doesn't use it yet). Youth and older phrases are blanked before adult
@@ -955,7 +980,7 @@ def curate(queries: list[str], candidates: int = config.CURATE_CANDIDATES, targe
             p.pdf_file = f"{p.paper_id}.pdf"  # listed for excluded papers too, so ingest doesn't call it unknown
         if not search:  # no search this run: keep which searches found it last time
             p.found_by = list(previous.get(p.key(), {}).get("found_by") or [])
-    set_designs(papers, pubmed, old)
+    set_designs(papers, pubmed, old, {"papers_dir": papers_dir, "xml_dir": xml_dir, "abstracts_dir": abstracts_dir})
     ranked = Scorer().score_all(papers)
     finder = TextFinder(papers_dir, xml_dir, abstracts_dir, full=xml if download else None,
                         downloader=PDFDownloader(papers_dir) if download else None,
@@ -992,6 +1017,87 @@ def n_in_of(records: list[dict]) -> int:
     return sum(bool(r.get("included")) for r in records)
 
 
+CONFLICT_COLUMNS = ["paper_id", "included", "design", "design_source", "title_says", "pubmed_says", "markers_says",
+                    "disagree", "llm_says"]
+
+
+def conflict_rows(records: list[dict]) -> list[dict]:
+    """One row per flagged paper with a paper_id: ids, labels and which sources disagree. No title or text."""
+    rows = []
+    for r in records:
+        ev = r.get("design_evidence") or {}
+        if not (r.get("design_conflict") and r.get("paper_id")):
+            continue
+        rows.append({"paper_id": r["paper_id"], "included": bool(r.get("included")), "design": r["design"],
+                     "design_source": r.get("design_source"), "title_says": ev.get("title"),
+                     "pubmed_says": ev.get("pubmed"), "markers_says": ev.get("markers"),
+                     "disagree": "; ".join(ev.get("disagree", [])), "llm_says": (ev.get("llm") or {}).get("design")})
+    return sorted(rows, key=lambda row: (not row["included"], row["paper_id"]))
+
+
+def design_report(records: list[dict], path: Path | None = None) -> list[dict]:
+    """The design audit: print a short conflict list and write it to `path` (default config.DESIGN_CONFLICTS, CSV).
+    Returns the rows."""
+    path = path or config.DESIGN_CONFLICTS
+    rows = conflict_rows(records)
+    print(f"Design audit: {len(rows)} papers where title, PubMed and text markers disagree "
+          f"({sum(r['included'] for r in rows)} included). List: {path}")
+    for r in rows:
+        print(f"  {'IN ' if r['included'] else 'out'} {r['paper_id']:24s} {r['design']:18s} ({r['design_source']}); "
+              f"disagree: {r['disagree']}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=CONFLICT_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    return rows
+
+
+@dataclass
+class DesignChange:
+    paper_id: str
+    included: bool
+    old: str
+    new: str
+    source: str
+    old_score: float
+    new_score: float
+
+
+def paper_of(record: dict) -> Paper:
+    names = {f.name for f in dataclasses.fields(Paper)}
+    return Paper(**{k: v for k, v in record.items() if k in names})
+
+
+def keyword_of(record: dict, text: str) -> str:
+    """The keyword design curate stored (in the evidence, or as the design when it decided), else from `text`."""
+    if keyword := (record.get("design_evidence") or {}).get("keyword"):
+        return keyword
+    if record.get("design_source") == "keyword":
+        return record["design"]
+    return keyword_design(record.get("title") or "", text)
+
+
+def redesign(records: list[dict], dirs: dict | None = None, tiebreak=None) -> list[DesignChange]:
+    """Re-run design detection on manifest records offline: stored PubMed types, stored text, no network (only the
+    LLM tiebreaker if given). Updates design, design_source, design_evidence, design_conflict and score in place;
+    included flags are left alone. Returns the papers whose design changed."""
+    changes = []
+    for r in records:
+        p = paper_of(r)
+        sections, source = design.stored_text(r, dirs)
+        abstract = design.section_text(sections, ("abstract",), 5000)
+        p.design = keyword_of(r, f"{p.title} {abstract}")
+        assign_design(p, sections, source or "none", tiebreak)
+        p.score = round(Scorer()._score(p), 4)
+        if p.design != r.get("design"):
+            changes.append(DesignChange(r["paper_id"], bool(r.get("included")), r.get("design"), p.design,
+                                        p.design_source, r.get("score", 0.0), p.score))
+        r.update(design=p.design, design_source=p.design_source, design_evidence=p.design_evidence,
+                 design_conflict=p.design_conflict, score=p.score)
+    return changes
+
+
 def fetch_xml_only(manifest_path: Path = config.MANIFEST_PATH, client: OpenAlexClient | None = None,
                    xml: fulltext.FullTextClient | None = None, xml_dir: Path = config.XML_DIR) -> list[dict]:
     """Full text for the current library only: no search, no re-scoring, no PDF downloads, included flags unchanged.
@@ -1012,6 +1118,19 @@ def fetch_xml_only(manifest_path: Path = config.MANIFEST_PATH, client: OpenAlexC
     return records
 
 
+def run_redesign(manifest_path: Path = config.MANIFEST_PATH, conflicts: Path | None = None) -> list:
+    records = manifest.load(manifest_path)
+    changes = redesign(records)
+    for c in changes:
+        print(f"{'IN ' if c.included else 'out'} {c.paper_id:24s} {c.old} -> {c.new} ({c.source}); "
+              f"score {c.old_score:.4f} -> {c.new_score:.4f}")
+    print(f"Design changed: {len(changes)} of {len(records)} ({sum(c.included for c in changes)} included).")
+    design_report(records, conflicts)
+    manifest.save(records, manifest_path)
+    print(f"Manifest: {manifest_path}. Run python -m src.ingest to update the payloads (no re-embedding).")
+    return changes
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Curate resistance-training papers from OpenAlex.")
     ap.add_argument("query", nargs="?", help="single search query (default: config.CURATE_QUERIES)")
@@ -1023,8 +1142,14 @@ def main() -> None:
                     help="no search or downloads: re-fetch manifest papers, re-score, update included flags")
     ap.add_argument("--fetch-xml", action="store_true",
                     help="only fetch Europe PMC full-text XML for the current library: no search, scoring or downloads")
+    ap.add_argument("--redesign", action="store_true",
+                    help="offline: re-run design detection on the manifest (stored PubMed types and text), re-score, "
+                         "write the design audit; no search, downloads or included-flag changes")
     args = ap.parse_args()
 
+    if args.redesign:
+        run_redesign()
+        return
     if args.fetch_xml:
         try:
             fetch_xml_only()
@@ -1042,6 +1167,7 @@ def main() -> None:
     except Exception as e:
         print(f"Curation failed ({type(e).__name__}: {redact(e)}). Previous manifest kept.", file=sys.stderr)
         sys.exit(1)
+    design_report([p.to_record() for p in papers])
     for p in papers:
         status = "IN " if p.included else "out"
         print(f"{status} [{p.score:.3f}] {p.paper_id:22s} {(p.text_source or '-'):8s} {p.title[:55]:55s} {p.reason or ''}")

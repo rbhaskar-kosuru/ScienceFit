@@ -28,7 +28,8 @@ def save(records: list[dict], path: Path = config.MANIFEST_PATH) -> None:
 # dropped, so a snapshot can never carry paper text. gate_include/gate_exclude are the gate's own keyword hits.
 SNAPSHOT_FIELDS = (
     "paper_id", "included", "reason", "score", "openalex_id", "doi", "pmid", "pmcid", "title", "first_author", "year",
-    "journal", "citations", "citations_per_year", "design", "design_source", "pubtypes", "population", "is_oa",
+    "journal", "citations", "citations_per_year", "design", "design_source", "design_evidence", "design_conflict",
+    "pubtypes", "population", "is_oa",
     "retracted", "text_source", "pdf_url", "pdf_file", "pdf_note", "xml_note", "title_only", "found_by", "gate_pass",
     "gate_include", "gate_exclude", "llm_label", "llm_population", "llm_reason", "llm_override", "keep_note", "recheck",
 )
