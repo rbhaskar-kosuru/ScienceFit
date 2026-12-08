@@ -17,6 +17,7 @@ export const MESSAGES = {
   failed: "Couldn't get an answer. Try again.",
   wakeTimeout: "ScienceFit didn't wake up in time. Try again in a minute.",
   dailyLimit: "Daily limit reached. Try again tomorrow.",
+  tooLong: "Questions are limited to 1,000 characters.",
 };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -74,6 +75,7 @@ export function errorMessage(error: RouteError): string {
   if (error === "unauthorized" || error === "config") return MESSAGES.setup;
   if (error === "starting") return MESSAGES.starting;
   if (error === "daily_limit") return MESSAGES.dailyLimit;
+  if (error === "too_long") return MESSAGES.tooLong;
   return MESSAGES.failed;
 }
 

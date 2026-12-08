@@ -101,7 +101,7 @@ def warn_prompt_version() -> bool:
     if os.getenv("LLM_PROMPT_VERSION") or is_local(config.LLM_BASE_URL):
         return False
     log.warning("LLM_PROMPT_VERSION is not set for a hosted LLM (%s): using the code default %s; "
-                "set it explicitly (v2 for gpt-oss-120b)", config.LLM_MODEL, config.LLM_PROMPT_VERSION)
+                "set it explicitly (v6 for gpt-oss-120b)", config.LLM_MODEL, config.LLM_PROMPT_VERSION)
     return True
 
 
@@ -112,16 +112,18 @@ async def lifespan(app: FastAPI):
     yield
 
 
-def build_app(cors_origins: list[str] | None = None) -> FastAPI:
-    """No origins → no CORS middleware, so browsers on other sites can't call the API."""
-    app = FastAPI(title="ScienceFit", lifespan=lifespan)
+def build_app(cors_origins: list[str] | None = None, docs: bool = False) -> FastAPI:
+    """No origins → no CORS middleware, so browsers on other sites can't call the API. docs=False (production)
+    serves no /docs, /redoc or /openapi.json: they would list every endpoint and field to anyone."""
+    urls = {} if docs else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    app = FastAPI(title="ScienceFit", lifespan=lifespan, **urls)
     if cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=list(cors_origins), allow_methods=["GET", "POST"],
                            allow_headers=[SECRET_HEADER, "Content-Type"], allow_credentials=False)
     return app
 
 
-app = build_app(config.CORS_ORIGINS)
+app = build_app(config.CORS_ORIGINS, docs=config.API_DOCS)
 
 _store_lock = threading.Lock()  # the loader thread and /health may both ask first; local Qdrant allows one client
 
@@ -197,6 +199,21 @@ class Query(BaseModel):
     top_k: int = Field(config.TOP_K, ge=1, le=10)
 
 
+TOO_LONG = f"Questions are limited to {config.MAX_QUESTION_CHARS:,} characters."
+
+
+class QuestionTooLong(Exception):
+    pass
+
+
+def checked_query(q: Query) -> Query:
+    """Declared before get_rag in ask(), so an over-long question gets its 422 before the wait for the models, any
+    search or any LLM call."""
+    if len(q.question) > config.MAX_QUESTION_CHARS:
+        raise QuestionTooLong()
+    return q
+
+
 def store_health(store: VectorStore) -> dict:
     try:
         chunks, error = store.count(), None
@@ -262,9 +279,14 @@ def failure(e: Exception) -> JSONResponse:
     return error_reply(status, detail, code)
 
 
+@app.exception_handler(QuestionTooLong)
+def question_too_long(request, exc: QuestionTooLong) -> JSONResponse:
+    return error_reply(422, TOO_LONG, "question_too_long")
+
+
 @app.post("/ask", dependencies=[Depends(require_secret)], response_model=AskResponse,
           response_model_exclude_unset=True)
-def ask(q: Query, rag: RAG = Depends(get_rag)) -> dict | JSONResponse:
+def ask(q: Query = Depends(checked_query), rag: RAG = Depends(get_rag)) -> dict | JSONResponse:
     try:
         return rag.ask(q.question, top_k=q.top_k)
     except (DailyLimitReached, LLMQuotaError) as e:

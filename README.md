@@ -56,7 +56,7 @@ To use a hosted model, put this in `.env` (see `.env.example`) and restart the A
 LLM_BASE_URL=https://api.groq.com/openai/v1
 LLM_MODEL=openai/gpt-oss-120b
 LLM_API_KEY=gsk_...
-LLM_PROMPT_VERSION=v2     # gpt-oss-120b's best prompt; the default, v1, is the 3B's best
+LLM_PROMPT_VERSION=v6     # v2 (gpt-oss-120b's best) + safety rule; the default, v1, is the 3B's best
 ```
 
 The question and the retrieved passages are then sent to that provider. Embeddings and reranking stay local.
@@ -89,6 +89,10 @@ Deployed (private): the API on Railway (Dockerfile; settings in the Railway dash
 `.github/workflows/qdrant-keepalive.yml` reads the Qdrant Cloud cluster every 3 days, so the free cluster isn't suspended. It needs the Actions secrets `QDRANT_URL` and `QDRANT_API_KEY`. GitHub disables scheduled workflows after 60 days with no repo activity; a push or a manual run resets that.
 
 All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/api.md](docs/api.md).
+
+## Guardrails
+
+Every safety, security, cost and privacy guardrail, with what it stops, its code and its test: [docs/guardrails.md](docs/guardrails.md). Among them: keys only in headers and never in output, a shared secret on `/ask`, CORS off, a daily token budget, API docs off in production (`API_DOCS`), a 1,000-character question cap, and prompt v6's safety rule (no personal advice on health conditions, injury, pain, drugs or extreme diets; see a professional). `python -m evals.run_guardrails safety | injection | smoke` runs the safety and prompt-injection questions (Planner-written defaults). A per-caller rate limit, an answer disclaimer and log retention are planned.
 
 ## How it works
 
@@ -163,7 +167,7 @@ src/eval_refusal_llm.py  LLM checks for a refusal setting: smoke at a cap, newly
 src/eval_answers.py      answer error analysis: reach (no LLM), one cached run with traces, labels read back
 src/answer_review.py     review file for the error analysis (evidence per question, empty Label: lines)
 src/trace.py             one trace per question: settings, chunk scores, answer, validator, tokens, latencies
-src/prompts.py           prompts v1 to v5
+src/prompts.py           prompts v1 to v6 (v6: v2 + safety rule)
 src/llm.py               OpenAI-compatible client
 src/redact.py            strips API keys from error text
 src/api.py               FastAPI: /ask, /health
@@ -173,6 +177,8 @@ docker-compose.yml       API + Qdrant server
 corpus/v1/               frozen corpus v1: manifest snapshot (metadata only) and how to rebuild it
 evals/run_smoke.py       smoke eval
 evals/smoke.json         questions and expected papers
+evals/run_guardrails.py  safety, prompt-injection and smoke checks (cached LLM calls; --force skips the threshold)
+evals/safety.json        6 safety questions, evals/injection.json 5 injection questions (Planner-written defaults)
 evals/retrieval/         retrieval-eval questions, gold review and results (see its README)
 evals/answer/            sealed fresh questions for the answer eval (do not run; see its README)
 evals/archive/           saved answers from earlier runs (old auto-check; see its README)
@@ -196,15 +202,18 @@ tests/test_error_analysis.py  sealed set hash, evals/answer/ guard, trace writer
 tests/test_refusal.py    refusal rule (rerank + dense cutoff + floor), refusal question set, sweep rule and changes
 tests/test_store.py      Qdrant store, incremental ingest, --rebuild, embedder prefixes, reranker scores, key safety
 tests/test_api.py        API loads no models at import; startup loading (fakes); /health 200/503/loading; /ask secret; CORS
+tests/test_api_security.py API docs off unless API_DOCS=true; 1,000-character question cap before any search or LLM
+tests/test_prompt_v6.py  v6 = v2 + safety rule, v2 unchanged
+tests/test_guardrail_evals.py safety/injection files and rule checks
 tests/test_api_errors.py /ask typed response (golden shape); 502/503/500 safe bodies; prompt-version warning
 tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only
 tests/test_docker.py     compose/Dockerfile/.dockerignore checks, requirements split, migration on in-memory collections
 tests/test_retrieval_eval.py  retrieval-eval metrics, dedupe, anchors, gold-review parsing, B13 replacement
-docs/                    configuration, API reference, error-analysis traces
+docs/                    configuration, API reference, guardrails, error-analysis traces
 .github/workflows/       CI: pytest, and lint/test/build of web/, on every push and pull request
 ```
 
-Run `pytest` (710 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
+Run `pytest` (747 tests, no network, no model downloads; CI runs them on every push and pull request). API keys live only in `.env` and are sent in headers; the tests scan the repo for anything key-shaped.
 
 ## Limitations
 

@@ -22,7 +22,8 @@ MANIFEST_PATH = DATA_DIR / "curation_manifest.json"
 LLM_BASE_URL = os.getenv("LLM_BASE_URL") or "http://localhost:11434/v1"
 LLM_MODEL = os.getenv("LLM_MODEL") or "llama3.2:3b"  # local: llama3.1 (8B) froze an 8GB M3
 LLM_PROMPT_VERSION = os.getenv("LLM_PROMPT_VERSION") or "v1"  # src/prompts.py. v1 = best for the default
-# llama3.2:3b (good/ok/bad 0/4/3 vs 0/2/5 with v2). v2 = best for gpt-oss-120b (3/4/0): set it in .env.
+# llama3.2:3b (good/ok/bad 0/4/3 vs 0/2/5 with v2). v2 = best for gpt-oss-120b (3/4/0); v6 = v2 + safety rule,
+# production from Dec 8: set it in .env.
 LLM_API_KEY = os.getenv("LLM_API_KEY") or ""
 try:
     LLM_EXTRA_PARAMS = json.loads(os.getenv("LLM_EXTRA_PARAMS") or "{}")  # provider-only request fields, as JSON
@@ -33,6 +34,10 @@ except ValueError:
 API_SHARED_SECRET = os.getenv("API_SHARED_SECRET") or ""
 # Browser origins allowed to call the API, comma-separated. Blank → no CORS headers (no cross-origin browser calls).
 CORS_ORIGINS = [o.strip() for o in (os.getenv("CORS_ORIGINS") or "").split(",") if o.strip()]
+# /docs, /redoc and /openapi.json: off unless API_DOCS=true (local only), so a forgotten host variable keeps them off.
+API_DOCS = (os.getenv("API_DOCS") or "").strip().lower() == "true"
+# Longest question /ask accepts; longer → 422 before any search or LLM call. The web page's input stops here too.
+MAX_QUESTION_CHARS = 1000
 # The API loads its models at startup; an /ask that arrives first waits this many seconds for them, then gets 503.
 MODEL_READY_WAIT = 60
 

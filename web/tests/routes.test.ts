@@ -58,6 +58,26 @@ describe("POST /api/ask", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("rejects a question over 1,000 characters with 422 too_long before calling the API", async () => {
+    const response = await ask({ question: "x".repeat(1_001) });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: "too_long" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("passes a question of exactly 1,000 characters on", async () => {
+    askMock.mockResolvedValueOnce(reply(200, ANSWER));
+    expect((await ask({ question: "x".repeat(1_000) })).status).toBe(200);
+  });
+
+  it("maps the API's question_too_long 422 to too_long and never retries it", async () => {
+    askMock.mockResolvedValue(reply(422, { detail: "Questions are limited to 1,000 characters.", code: "question_too_long" }));
+    const response = await ask({ question: "q?" });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: "too_long" });
+    expect(askMock).toHaveBeenCalledTimes(1);
+  });
+
   it("retries once on 503, then answers", async () => {
     askMock.mockResolvedValueOnce(reply(503)).mockResolvedValueOnce(reply(200, ANSWER));
     expect((await ask({ question: "q?" })).status).toBe(200);
