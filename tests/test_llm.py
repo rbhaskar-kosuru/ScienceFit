@@ -493,3 +493,41 @@ def test_smoke_eval_prints_model_and_prompt_version(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert out.startswith("LLM_MODEL: some/model\nPROMPT_VERSION: v1\n")
     assert made["version"] == "v1" and made["generate"].__self__.client.url == "http://host/v1/chat/completions"
+
+
+def test_smoke_eval_against_a_live_url_waits_for_health_sends_the_secret_and_never_prints_it(monkeypatch, capsys):
+    import requests
+    from evals import run_smoke
+    secret, sent = "test-live-secret-456", []
+    health = iter([503, 503, 200])
+
+    class Reply:
+        def __init__(self, status, body=None):
+            self.status_code, self._body = status, body
+
+        def json(self):
+            return self._body
+
+    def fake_get(url, timeout):
+        assert url == "https://api.example.test/health"
+        return Reply(next(health))
+
+    def fake_post(url, json, headers, timeout):
+        sent.append(headers)
+        if json["question"].startswith("Does training"):
+            return Reply(502)
+        return Reply(200, {"answer": "x", "refused": True, "sources": [], "unverified_citations": [],
+                           "no_citations": False})
+
+    monkeypatch.setenv("API_SHARED_SECRET", secret)
+    monkeypatch.setattr(requests, "get", fake_get)
+    monkeypatch.setattr(requests, "post", fake_post)
+    monkeypatch.setattr(run_smoke.time, "sleep", lambda s: None)
+    monkeypatch.setattr("src.rag.RAG", lambda *a, **k: pytest.fail("--url must not build a local RAG"))
+    with pytest.raises(SystemExit):
+        run_smoke.main(["--url", "https://api.example.test/"])
+    out = capsys.readouterr().out
+    assert "wake: /health 200 after" in out and "secret set: True" in out
+    assert all(h == {"X-API-Secret": secret} for h in sent) and len(sent) == len(json.loads(run_smoke.CASES.read_text()))
+    assert "Q2  ERROR" in out and "API /ask: HTTP 502" in out
+    assert secret not in out and "api.example.test" not in out

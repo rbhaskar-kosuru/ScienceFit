@@ -129,7 +129,7 @@ Scope (`CURATE_SCOPE`): human studies where resistance training (any load: free 
 
 Every run, dry runs included, writes every gate decision to `evals/runs/gate_audit_<date>.csv`: pass or reject, the matched include and exclude terms, population tag, score, included flag and reason. It holds abstracts, so it stays gitignored. The gate is measured with `python -m evals.gate_eval <audit csv>` against `evals/gate_labels.json` (LLM labels of a stratified sample, made with `python -m evals.gate_label <audit csv>`; IDs, titles and labels only). Score = 0.40 × citations (log scale, full marks at `CITATION_CAP`/year) + 0.35 × study design + 0.25 × trusted journal. Papers below `CURATE_MIN_SCORE` are cut.
 
-Study design comes from the first of these that says something: (1) a title that declares itself a narrative review, position stand or consensus statement; (2) PubMed publication types (NCBI E-utilities; PMID from OpenAlex, or looked up by DOI for manifest papers); (3) keywords in the title, then the abstract. Title first, because PubMed tags some narrative reviews `Meta-Analysis` and some position stands only `Review`. Tiers: meta-analysis 1.0, systematic review 0.9, RCT 0.8, position stand 0.6, cohort 0.5, narrative review 0.4, observational 0.4, other 0.3. The manifest keeps `pmid`, `pubtypes` and `design_source` (`pubmed` or `keyword`) and reuses PubMed-based types on later runs. PubMed requests carry `tool` and your `OPENALEX_MAILTO` email; if PubMed fails, the run stops and the previous manifest is kept.
+Study design comes from the first of these that says something: (0) a hand-checked override by DOI (`DESIGN_OVERRIDES` in `src/curate.py`, `design_source` `override`; now only `behm_2017`, a meta-analysis PubMed tags only `Review`); (1) a title that declares itself a narrative review, position stand or consensus statement; (2) PubMed publication types (NCBI E-utilities; PMID from OpenAlex, or looked up by DOI for manifest papers); (3) keywords in the title, then the abstract. Title first, because PubMed tags some narrative reviews `Meta-Analysis` and some position stands only `Review`. Tiers: meta-analysis 1.0, systematic review 0.9, RCT 0.8, position stand 0.6, cohort 0.5, narrative review 0.4, observational 0.4, other 0.3. The manifest keeps `pmid`, `pubtypes` and `design_source` (`pubmed`, `keyword` or `override`) and reuses PubMed-based types on later runs. PubMed requests carry `tool` and your `OPENALEX_MAILTO` email; if PubMed fails, the run stops and the previous manifest is kept.
 
 Every run judges **all** papers together: the new candidates plus every paper already in the manifest, re-fetched from OpenAlex by DOI so citation counts are current. A new paper is included if it is not retracted, passes the gate, scores at least `CURATE_MIN_SCORE`, the LLM check says "in" (below) and it has full text (XML or PDF), or, for a landmark paper, its abstract (below). `CURATE_TARGET_TOTAL` is the library size: papers already included stay while they pass the gate and cutoff, and new ones are added best score first until the library reaches the target; the rest get "library target of 100 reached". At most `CURATE_ATTEMPTS_PER_NEEDED` × the papers still needed are tried for text, so a run can't loop forever, but a failed PDF no longer loses a paper (it falls through to the abstract). The run prints the funnel (candidates → after dedupe → gate pass → score cutoff → LLM in → included) and, per search, its candidates, gate passes and included papers.
 
@@ -209,7 +209,12 @@ It prints each candidate's raw logit, 0–1 relevance, rank score, keep/drop and
 mkdir -p evals/runs
 python -m evals.run_smoke > evals/runs/new.txt
 python -m evals.run_smoke --model MODEL --base-url URL --prompt-version v1   # override .env for one run
+python -m evals.run_smoke --url https://<api-host> > evals/runs/smoke_live.txt   # the deployed API instead
 ```
+
+With `--url` the questions go to the API's `POST /ask` instead of the local index. The `X-API-Secret` header is read from `API_SHARED_SECRET` in the environment and never printed. The command first polls `GET /health` every 3 s until it returns 200, so a sleeping host can wake (up to 180 s), then prints the wake time and each answer's time. The API returns no excerpts or token counts, so those lines are empty. Each question counts against the live daily budget.
+
+**Smoke run (live):** not run yet (2026-12-08, branch `fix/api-errors`): `API_SHARED_SECRET` isn't set on this machine. Fill in pass count, invalid citations, refusals, wake time and first-answer time after the run.
 
 The output starts with `LLM_MODEL` and `PROMPT_VERSION` and ends with how many questions were answered (a question that errors or comes back empty is flagged, and the command exits with an error). For each question it reports PASS/FAIL, whether it refused, the retrieved and cited paper IDs, the sections of the cited papers' chunks, any unverified citations, the answer and the excerpts the model saw. Answers cited only from introduction chunks get a WARNING line (background, not the papers' own findings). A question passes if it cites at least one expected paper, or refuses when it must. It does not check that claims are faithful to the excerpts. Generation uses `LLM_TEMPERATURE = 0` and `LLM_SEED`, so reruns should be close but aren't guaranteed identical.
 
@@ -253,7 +258,27 @@ docker compose down                               # keeps the qdrant_storage vol
 
 ## Deploy
 
-Not deployed yet. The plan: the API on Railway (Docker, sleeps when idle), the page (`web/`) on Vercel, the index on Qdrant Cloud (free tier, US East), the LLM on Groq. Railway builds from GitHub `main` with the `Dockerfile`; `railway.json` sets the health check (`/health`, 120 s timeout, at deploy time only) and restarts on failure (3 retries). A failed startup load exits the process with code 1, so that restart fires; an empty index does not (`/health` 503 `degraded`).
+Deployed (private) on Dec 7: the API on Railway (Docker, sleeps when idle), the page (`web/`) on Vercel, the index on Qdrant Cloud (free tier, US East), the LLM on Groq. Railway builds from GitHub `main` with the `Dockerfile`.
+
+**Railway settings live in the dashboard.** Railway reads no `railway.json` for this service (config-as-code is deprecated for new services), so the repo has none. Set by hand, service → **Settings**:
+
+| Setting | Value |
+|---|---|
+| Health check path | `/health` (checked at deploy time only) |
+| Health check timeout | 120 s |
+| Restart policy | On Failure, max 3 retries |
+| Serverless | on (sleeps when idle) |
+| Wait for CI | on (deploys only after GitHub checks pass) |
+| Resource limits | 2 vCPU / 2 GB |
+| Region | US East |
+| Variables | 12 (list in (a) 5) |
+
+A failed startup load exits the process with code 1, so the restart fires; an empty index does not (`/health` 503 `degraded`).
+
+### Deploy pitfalls
+
+- 🛡 **A failed keep-alive run blocks deploys.** With **Wait for CI** on, Railway skips a deploy while any GitHub check on the commit is red, including the scheduled `qdrant-keepalive` run. Add the GitHub secrets (c) **before** its first scheduled run; a run with no secrets fails and blocks the next deploy (Dec 7).
+- **Secret format.** `QDRANT_URL` is `https://…:6333` (scheme and port included). Paste values with no quotes and no trailing newline: a stray quote or newline gave `ValueError` at startup (Dec 7).
 
 ### Guardrails in the code
 
@@ -267,11 +292,11 @@ Not deployed yet. The plan: the API on Railway (Docker, sleeps when idle), the p
 
 1. railway.com → sign in with GitHub → **Upgrade** to the **Hobby** plan.
 2. **Account → Usage**: set a **custom email alert at $5** and a **hard limit at $10**.
-3. **New Project → Deploy from GitHub repo** → pick `ScienceFit`. Railway finds `railway.json` and builds the `Dockerfile` from `main`.
+3. **New Project → Deploy from GitHub repo** → pick `ScienceFit`. Railway builds the `Dockerfile` from `main`.
 4. Open the service → **Settings**:
    - **Deploy → Regions**: US East.
    - **Deploy → Serverless**: on (the service sleeps after about 10 minutes with no outbound traffic and wakes on the next request).
-   - Check that **Healthcheck Path** shows `/health` and the restart policy shows **On Failure** (both come from `railway.json`).
+   - **Deploy → Healthcheck Path** `/health`, timeout 120 s; **Restart Policy** On Failure, 3 retries; **Wait for CI** on; resource limits 2 vCPU / 2 GB (the table above). Nothing comes from a file in the repo.
 5. **Variables → Raw Editor**: add these (names only here; put the values in Railway, never in a file in the repo):
    - `LLM_BASE_URL` (`https://api.groq.com/openai/v1`), `LLM_MODEL` (`openai/gpt-oss-120b`), `LLM_API_KEY` (your Groq key), `LLM_PROMPT_VERSION=v2`
    - `QDRANT_URL` (the cluster URL, `https://…:6333`), `QDRANT_API_KEY` (the cluster key)
@@ -286,7 +311,7 @@ Not deployed yet. The plan: the API on Railway (Docker, sleeps when idle), the p
 
 1. vercel.com → **Add New… → Project** → import `ScienceFit` from GitHub.
 2. **Root Directory**: `web` (the framework shows Next.js).
-3. **Environment Variables**: `SCIENCEFIT_API_URL` = the Railway URL from (a) 6, and `API_SHARED_SECRET` = the same value as on Railway.
+3. **Environment Variables**: `SCIENCEFIT_API_URL` = the Railway URL from (a) 6, and `API_SHARED_SECRET` = the same value as on Railway, marked **Sensitive** (write-only after saving).
 4. **Deploy**. `/api/ask` declares `maxDuration = 150` (Hobby allows up to 300 s).
 
 ### (c) GitHub (Qdrant keep-alive)
@@ -294,7 +319,7 @@ Not deployed yet. The plan: the API on Railway (Docker, sleeps when idle), the p
 Free Qdrant Cloud clusters are suspended after a period without use. `.github/workflows/qdrant-keepalive.yml` reads the cluster directly every 3 days (a count on the live alias) and never calls Railway. It prints only the count.
 
 1. Qdrant Cloud console → the cluster → **API Keys**: create a **read-only** key for the workflow if your console offers that option. Otherwise use the cluster key.
-2. GitHub repo → **Settings → Secrets and variables → Actions → New repository secret**: add `QDRANT_URL` (the cluster URL) and `QDRANT_API_KEY` (the key from step 1).
+2. GitHub repo → **Settings → Secrets and variables → Actions → New repository secret**: add `QDRANT_URL` (the cluster URL, `https://…:6333`) and `QDRANT_API_KEY` (the key from step 1). Do this before the first scheduled run (see Deploy pitfalls).
 3. **Actions → qdrant-keepalive → Run workflow** once. It should print `ok: 6850 points`.
 
 GitHub disables scheduled workflows after 60 days with no activity in the repo. A push or a manual run resets the clock.

@@ -37,7 +37,19 @@ curl -X POST http://localhost:8000/ask \
 | `question` | string | Required, not empty |
 | `top_k` | int, 1 to 10 | Most passages sent to the LLM; default `TOP_K` (5) |
 
-Without the right secret (when one is set) the response is 401 (checked before waiting for the models). While the models aren't ready after `MODEL_READY_WAIT`, it is 503. Invalid requests get 422. If the LLM fails after its retries, the response is 500.
+The success body is typed (Pydantic `AskResponse` / `Source` / `Chunk`, the `response_model`); fields a paper doesn't have are left out, not sent as `null`.
+
+**Errors.** Every error body is fixed text: never a stack trace, key, URL or the provider's own message. Failures (502/503/500 below) are logged server-side as one ERROR line with the exception type and its redacted message (URLs masked).
+
+| Status | When | Body | Web page retries? |
+|---|---|---|---|
+| 401 | `API_SHARED_SECRET` set and the header missing or wrong (checked before the body and before waiting for the models) | `{"detail": "unauthorized"}` | never |
+| 422 | Invalid request (empty `question`, `top_k` out of range) | FastAPI's validation body | never |
+| 429 | Daily limit (below) | `{"detail": "Daily limit reached. Try again tomorrow.", "code": "daily_limit"}` | never |
+| 502 | The LLM failed after its retries (timeout, HTTP error, bad or empty reply) | `{"detail": "The language model is unavailable. Try again shortly.", "code": "llm_error"}` | once |
+| 503 | Qdrant failed (search) | `{"detail": "The paper index is unavailable. Try again shortly.", "code": "store_error"}` | once |
+| 503 | Models still loading after `MODEL_READY_WAIT` | `{"detail": "models not ready"}` | once |
+| 500 | Anything else | `{"detail": "Something went wrong.", "code": "internal_error"}` | never |
 
 **Daily limit: 429.** When the day's token budget (`LLM_DAILY_TOKEN_BUDGET`, UTC day) is spent, or the LLM provider answers 429 with a wait longer than `LLM_MAX_RETRY_WAIT` (its daily quota), `/ask` makes no (further) LLM call and returns HTTP **429**:
 

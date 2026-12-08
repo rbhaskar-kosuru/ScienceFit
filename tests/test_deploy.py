@@ -1,5 +1,5 @@
 """Deploy guardrails (deploy/railway): daily token budget, the provider's daily quota, no Qdrant key over plain
-http, REST only, env-overridable LLM timeouts / retries / output cap, $PORT in the Dockerfile and railway.json.
+http, REST only, env-overridable LLM timeouts / retries / output cap, $PORT in the Dockerfile, Railway settings documented.
 In-memory Qdrant, fake LLM, fake keys, synthetic text only."""
 import json
 import logging
@@ -243,9 +243,9 @@ def test_ask_over_the_limit_is_429_with_the_friendly_reply(error):
     assert r.json() == {"detail": "Daily limit reached. Try again tomorrow.", "code": "daily_limit"}
 
 
-def test_other_llm_errors_still_fail_as_500():
-    with pytest.raises(LLMError):
-        ask_raising(LLMError("LLM m: HTTP 500"))  # TestClient re-raises the server error (a 500 in production)
+def test_other_llm_errors_are_502_not_the_daily_limit():
+    r = ask_raising(LLMError("LLM m: HTTP 500"))
+    assert r.status_code == 502 and r.json()["code"] == "llm_error"
 
 
 def test_the_api_rag_sends_its_llm_calls_through_the_budget(monkeypatch, mem_store):
@@ -369,7 +369,7 @@ def test_migrate_refuses_a_key_over_plain_http(monkeypatch, capsys):
     assert FAKE_QDRANT_KEY not in str(e.value) and "cluster.example" not in str(e.value)
 
 
-# --- Dockerfile $PORT and railway.json ---
+# --- Dockerfile $PORT and the Railway settings ---
 
 
 def test_dockerfile_listens_and_health_checks_on_port_with_8000_default():
@@ -380,13 +380,12 @@ def test_dockerfile_listens_and_health_checks_on_port_with_8000_default():
     assert "os.getenv('PORT') or '8000'" in check and "/health" in check
 
 
-def test_railway_json_builds_the_dockerfile_checks_health_and_restarts_on_failure():
-    cfg = json.loads((ROOT / "railway.json").read_text())
-    assert cfg["build"] == {"builder": "DOCKERFILE", "dockerfilePath": "Dockerfile"}
-    deploy = cfg["deploy"]
-    assert (deploy["healthcheckPath"], deploy["healthcheckTimeout"]) == ("/health", 120)
-    assert deploy["restartPolicyType"] == "ON_FAILURE" and 3 <= deploy["restartPolicyMaxRetries"] <= 5
-    assert "startCommand" not in deploy  # the Dockerfile CMD reads $PORT
+def test_railway_settings_live_in_the_dashboard_and_are_documented():
+    """Railway reads no railway.json for this service: the file is gone and the deploy guide lists the settings."""
+    assert not (ROOT / "railway.json").exists()
+    deploy = (ROOT / "docs" / "configuration.md").read_text().split("## Deploy", 1)[1]
+    for setting in ("/health", "120 s", "On Failure", "Serverless", "Wait for CI", "US East"):
+        assert setting in deploy, setting
 
 
 def test_env_example_lists_the_new_settings_blank():

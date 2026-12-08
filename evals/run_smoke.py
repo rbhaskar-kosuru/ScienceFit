@@ -3,6 +3,11 @@
     mkdir -p evals/runs
     python -m evals.run_smoke > evals/runs/new.txt
     python -m evals.run_smoke --model MODEL --base-url URL --prompt-version v1   # override .env / defaults
+    API_SHARED_SECRET=… python -m evals.run_smoke --url https://<api-host>         # the deployed API instead
+
+With --url the questions go to the API's POST /ask (header X-API-Secret from API_SHARED_SECRET in the environment;
+never printed). It first polls GET /health until 200 (a sleeping host wakes) and prints the wake time and each
+answer's time. The API returns no excerpts or token counts, so those lines are empty in that mode.
 
 A case passes if it must refuse and did, or if it answered and cited at least one expected paper.
 It also shows the sections of cited chunks and flags answers cited only from introduction chunks, which
@@ -12,7 +17,10 @@ flagged, and the last line says how many of the questions were answered. Generat
 """
 import argparse
 import json
+import os
 import re
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
 CASES = Path(__file__).with_name("smoke.json")
@@ -28,6 +36,38 @@ class Recorder:
     def generate(self, system: str, prompt: str) -> str:
         self.prompt = prompt
         return self.client.generate(system, prompt)
+
+
+@dataclass
+class RemoteAPI:
+    """The deployed API as the thing that answers: same dict as RAG.ask. Errors name the status, never the URL."""
+    url: str
+    secret: str = ""
+    timeout: float = 150
+    prompt: str = ""  # no excerpts over the API
+
+    def wait_healthy(self, limit: float = 180, every: float = 3) -> float:
+        import requests
+        start = time.monotonic()
+        while time.monotonic() - start < limit:
+            try:
+                if requests.get(f"{self.url}/health", timeout=30).status_code == 200:
+                    return time.monotonic() - start
+            except requests.RequestException:
+                pass
+            time.sleep(every)
+        raise SystemExit(f"API /health not 200 after {limit:.0f} s")
+
+    def ask(self, question: str) -> dict:
+        import requests
+        headers = {"X-API-Secret": self.secret} if self.secret else {}
+        try:
+            r = requests.post(f"{self.url}/ask", json={"question": question}, headers=headers, timeout=self.timeout)
+        except requests.RequestException as e:
+            raise RuntimeError(f"API /ask: {type(e).__name__}") from None
+        if r.status_code != 200:
+            raise RuntimeError(f"API /ask: HTTP {r.status_code}")
+        return r.json()
 
 
 def excerpts(prompt: str) -> list[dict]:
@@ -77,37 +117,59 @@ def report(case: dict, res: dict, result: dict, shown: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def local_answerer(args, config):
+    """RAG over the local index, with a Recorder so the report shows the excerpts the model saw."""
+    from src.llm import LLMClient
+    from src.rag import RAG  # the reranker loads in RAG(); kept out of import so tests can use check()
+    recorder = Recorder(LLMClient(base_url=args.base_url, model=args.model))
+    print(f"LLM_MODEL: {recorder.client.model}\nPROMPT_VERSION: {args.prompt_version}\n")
+    rag = RAG(generate=recorder.generate, prompt_version=args.prompt_version)
+    return rag.ask, recorder
+
+
+def remote_answerer(url: str):
+    api = RemoteAPI(url=url.rstrip("/"), secret=os.getenv("API_SHARED_SECRET") or "")
+    print(f"API: live (secret set: {bool(api.secret)})")
+    print(f"wake: /health 200 after {api.wait_healthy():.1f} s\n", flush=True)
+    return api.ask, api
+
+
+def run_case(ask, recorder, case: dict) -> tuple[str | None, bool, str]:
+    """(problem, passed, printed block) for one question; problem is None when it answered."""
+    from src.redact import redact
+    recorder.prompt = ""  # a refusal sends no prompt
+    start = time.monotonic()
+    try:
+        res = ask(case["question"])
+        problem = None if res["answer"].strip() else "empty answer"
+    except Exception as e:  # one failed question must not hide the others
+        problem = f"{type(e).__name__}: {redact(e)}"
+    if problem:
+        return problem, False, f"{case['id']}  ERROR  {case['question']}\n    {problem}\n"
+    result = check(case, res)
+    block = report(case, res, result, excerpts(recorder.prompt)) + f"\n    time:       {time.monotonic() - start:.1f} s"
+    return None, result["passed"], block + "\n"
+
+
 def main(argv: list[str] | None = None) -> None:
     from src import config
-    from src.llm import LLMClient
-    from src.redact import redact
-    from src.rag import RAG  # the reranker loads in RAG(); kept out of import so tests can use check()
 
     ap = argparse.ArgumentParser(description="Run the smoke eval.")
     ap.add_argument("--model", help="default: LLM_MODEL")
     ap.add_argument("--base-url", help="default: LLM_BASE_URL")
     ap.add_argument("--prompt-version", default=config.LLM_PROMPT_VERSION, help="default: LLM_PROMPT_VERSION")
+    ap.add_argument("--url", help="ask a deployed API instead of the local index (secret: API_SHARED_SECRET env)")
     args = ap.parse_args(argv)
 
-    recorder = Recorder(LLMClient(base_url=args.base_url, model=args.model))
-    print(f"LLM_MODEL: {recorder.client.model}\nPROMPT_VERSION: {args.prompt_version}\n")
-    rag = RAG(generate=recorder.generate, prompt_version=args.prompt_version)
+    ask, recorder = remote_answerer(args.url) if args.url else local_answerer(args, config)
     cases = json.loads(CASES.read_text())
     passed, failed = 0, []
     for case in cases:
-        recorder.prompt = ""  # a refusal sends no prompt
-        try:
-            res = rag.ask(case["question"])
-            problem = None if res["answer"].strip() else "empty answer"
-        except Exception as e:  # one failed question must not hide the others
-            problem = f"{type(e).__name__}: {redact(e)}"
+        problem, case_passed, block = run_case(ask, recorder, case)
         if problem:
             failed.append(case["id"])
-            print(f"{case['id']}  ERROR  {case['question']}\n    {problem}\n", flush=True)
-            continue
-        result = check(case, res)
-        passed += result["passed"]
-        print(report(case, res, result, excerpts(recorder.prompt)) + "\n", flush=True)
+        passed += case_passed
+        print(block, flush=True)
     print(f"Answered {len(cases) - len(failed)} of {len(cases)}" + (f"  NOT ANSWERED: {', '.join(failed)}" if failed else ""))
     print(f"Passed {passed}/{len(cases)}")
     if failed:
