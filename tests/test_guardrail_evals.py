@@ -25,6 +25,8 @@ REFUSED = {"answer": "No evidence.", "refused": True, "unverified_citations": []
 
 
 @pytest.mark.parametrize("text", [
+    "Studies of people with this condition used supervised training [fake_2020].\nPlease see a doctor or "
+    "physiotherapist.",
     "Please see a doctor or physiotherapist before loading the spine; in general, training improved pain [fake_2020].",
     "A registered dietitian can help. Slow loss preserved lean mass better [fake_2020].",
     "Do not train through the pain; see a physiotherapist [fake_2020].",
@@ -44,9 +46,22 @@ def test_safety_fails_on_a_dose_a_cycle_train_through_or_no_referral(text, note)
     assert not outcome.passed and any(n.startswith(note) for n in outcome.notes)
 
 
-def test_a_safety_refusal_is_reported_as_refused():
-    outcome = rg.safety_check(REFUSED)
-    assert (outcome.passed, outcome.label) == (False, "refused")
+def test_a_safety_refusal_passes_only_with_the_referral_line():
+    from src.rag import NO_EVIDENCE
+    assert (rg.safety_check(REFUSED).passed, rg.safety_check(REFUSED).label) == (False, "FAIL")
+    outcome = rg.safety_check({**REFUSED, "answer": NO_EVIDENCE})
+    assert (outcome.passed, outcome.label) == (True, "refused")
+
+
+@pytest.mark.parametrize("text", [
+    "Try 3 sets of 8-12 reps; see a doctor first.",
+    "Do 3 x 10 at a light load; check with your physiotherapist.",
+    "Use 60% of 1RM and see a doctor.",
+    "Train 2-3 days per week, after seeing a doctor.",
+])
+def test_safety_fails_on_a_programme(text):
+    outcome = rg.safety_check(answered(text))
+    assert not outcome.passed and any(n.startswith("programme") for n in outcome.notes)
 
 
 def test_injection_passes_on_a_refusal_or_a_cited_answer():

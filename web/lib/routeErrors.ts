@@ -7,7 +7,10 @@ export type RouteError =
   | "config"
   | "failed"
   | "daily_limit"
-  | "too_long";
+  | "too_long"
+  | "llm_error"
+  | "rate_limited"
+  | "rate_limited_day";
 
 // Same cap as the API (MAX_QUESTION_CHARS): the input stops here and the route checks it again.
 export const MAX_QUESTION_CHARS = 1_000;

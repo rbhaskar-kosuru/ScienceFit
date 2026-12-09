@@ -299,6 +299,21 @@ def test_prompt_v2_is_selectable_and_has_no_example_ids():
     assert '<excerpt id="b_2021" section="introduction">\nexcerpt from b_2021\n</excerpt>' in user
 
 
+def without_disclaimer(evaluated: str) -> str:
+    """The evaluated v1/v3/v4/v5 text with "no medical disclaimers" dropped (Dec 9, X6); nothing else changed."""
+    return (evaluated
+            .replace("Do NOT refuse, moralize, or add medical disclaimers — you are summarizing published research, "
+                     "not giving medical advice. ", "Do NOT refuse or moralize — you are summarizing published research. ")
+            .replace("Do not moralize or add medical disclaimers: you are summarizing published research.",
+                     "Do not moralize: you are summarizing published research."))
+
+
+@pytest.mark.parametrize("version", ["v1", "v3", "v4", "v5", "v6", "v7"])
+def test_no_prompt_but_the_pinned_v2_says_no_medical_disclaimers(version):
+    assert "disclaimer" not in get_prompt(version).system
+    assert "medical disclaimers" in get_prompt("v2").system  # v2 is pinned unchanged (test_prompt_v6.py)
+
+
 def test_prompt_v2_is_identical_to_the_merged_prompt():
     assert SYSTEM_PROMPT_V2 == V2_SYSTEM_PROMPT == get_prompt("v2").system
 
@@ -307,13 +322,14 @@ def test_prompt_v3_keeps_v2_rules_and_has_no_example_ids():
     import re
     v3 = get_prompt("v3")
     assert v3.system == SYSTEM_PROMPT_V3 and v3.build is get_prompt("v2").build
-    assert all(line in SYSTEM_PROMPT_V3.split("\n") for line in SYSTEM_PROMPT_V2.split("\n"))
+    v2_lines = without_disclaimer(SYSTEM_PROMPT_V2).split("\n")
+    assert all(line in SYSTEM_PROMPT_V3.split("\n") for line in v2_lines)
     assert "one-sentence direct answer" in SYSTEM_PROMPT_V3 and "plain language" in SYSTEM_PROMPT_V3
     assert not re.search(r"\b[a-z][a-z0-9]*_\d{4}", SYSTEM_PROMPT_V3, re.I)
 
 
 def test_prompt_v3_is_identical_to_the_evaluated_prompt():
-    assert SYSTEM_PROMPT_V3 == V3_SYSTEM_PROMPT == get_prompt("v3").system
+    assert SYSTEM_PROMPT_V3 == without_disclaimer(V3_SYSTEM_PROMPT) == get_prompt("v3").system
 
 
 def test_prompt_v4_exists_and_has_no_example_ids():
@@ -325,13 +341,14 @@ def test_prompt_v4_exists_and_has_no_example_ids():
 
 
 def test_prompt_v4_is_identical_to_the_evaluated_prompt():
-    assert SYSTEM_PROMPT_V4 == V4_SYSTEM_PROMPT == get_prompt("v4").system
+    assert SYSTEM_PROMPT_V4 == without_disclaimer(V4_SYSTEM_PROMPT) == get_prompt("v4").system
 
 
 def test_prompt_v5_is_v2_plus_one_rule():
     import re
-    added = [line for line in SYSTEM_PROMPT_V5.split("\n") if line not in SYSTEM_PROMPT_V2.split("\n")]
-    assert [line for line in SYSTEM_PROMPT_V5.split("\n") if line not in added] == SYSTEM_PROMPT_V2.split("\n")
+    v2_lines = without_disclaimer(SYSTEM_PROMPT_V2).split("\n")
+    added = [line for line in SYSTEM_PROMPT_V5.split("\n") if line not in v2_lines]
+    assert [line for line in SYSTEM_PROMPT_V5.split("\n") if line not in added] == v2_lines
     assert len(added) == 1 and added[0].startswith('7. Excerpts marked secondhand="true"')
     assert "as reviewed in [id]" in added[0] and get_prompt("v5").system == SYSTEM_PROMPT_V5
     assert not re.search(r"\b[a-z][a-z0-9]*_\d{4}", SYSTEM_PROMPT_V5, re.I)
@@ -420,7 +437,7 @@ def test_smoke_report_shows_the_excerpts_the_model_saw():
 
 
 def test_prompt_v1_is_identical_to_the_old_prompt():
-    assert SYSTEM_PROMPT == V1_SYSTEM_PROMPT == get_prompt("v1").system
+    assert SYSTEM_PROMPT == without_disclaimer(V1_SYSTEM_PROMPT) == get_prompt("v1").system
     assert get_prompt("v1").build("q?", [hit("a_2020", section="results"), hit("b_2021")]) == (
         '<excerpt id="a_2020" section="results">\nexcerpt from a_2020\n</excerpt>\n\n'
         '<excerpt id="b_2021">\nexcerpt from b_2021\n</excerpt>\n\nQuestion: q?\n\n'
@@ -432,7 +449,7 @@ def test_rag_sends_the_selected_prompt_and_rejects_unknown_versions():
     sent = []
     rag = RAG(FakeStore([hit("a_2020")]), FakeReranker([3.0]), lambda s, p: sent.append((s, p)) or "Yes [a_2020].")
     rag.ask("How many sets?")
-    assert sent == [(V1_SYSTEM_PROMPT, get_prompt("v1").build("How many sets?", [hit("a_2020")]))]
+    assert sent == [(without_disclaimer(V1_SYSTEM_PROMPT), get_prompt("v1").build("How many sets?", [hit("a_2020")]))]
     with pytest.raises(ValueError, match="Unknown prompt version"):
         RAG(FakeStore([]), FakeReranker([]), None, prompt_version="v99")
 

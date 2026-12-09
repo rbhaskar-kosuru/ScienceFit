@@ -49,11 +49,19 @@ The success body is typed (Pydantic `AskResponse` / `Source` / `Chunk`, the `res
 | 401 | `API_SHARED_SECRET` set and the header missing or wrong (checked before the body and before waiting for the models) | `{"detail": "unauthorized"}` | never |
 | 422 | `question` over 1,000 characters (checked before the model wait, search or any LLM call) | `{"detail": "Questions are limited to 1,000 characters.", "code": "question_too_long"}` | never (the page shows the text) |
 | 422 | Other invalid request (empty `question`, `top_k` out of range) | FastAPI's validation body | never |
-| 429 | Daily limit (below) | `{"detail": "Daily limit reached. Try again tomorrow.", "code": "daily_limit"}` | never |
-| 502 | The LLM failed after its retries (timeout, HTTP error, bad or empty reply) | `{"detail": "The language model is unavailable. Try again shortly.", "code": "llm_error"}` | once |
-| 503 | Qdrant failed (search) | `{"detail": "The paper index is unavailable. Try again shortly.", "code": "store_error"}` | once |
-| 503 | Models still loading after `MODEL_READY_WAIT` | `{"detail": "models not ready"}` | once |
+| 429 | Rate limit, per client per minute (below; checked after the secret and the length, before the model wait, search or any LLM call) | `{"detail": "You've asked a lot of questions; try again in a minute.", "code": "rate_limited", "limit": "minute"}`, header `Retry-After` | never (the page shows the text) |
+| 429 | Rate limit, per client per UTC day (below) | `{"detail": "Daily limit reached; try again tomorrow.", "code": "rate_limited", "limit": "day"}`, header `Retry-After` | never |
+| 429 | Daily token budget (below) | `{"detail": "Daily limit reached. Try again tomorrow.", "code": "daily_limit"}` | never |
+| 502 | The LLM failed after its retries (timeout, HTTP error, bad or empty reply) | `{"detail": "The language model is unavailable. Try again shortly.", "code": "llm_error"}` | never: the API already retried; the page shows "Model unavailable, try again later." |
+| 503 | Qdrant failed (search) | `{"detail": "The paper index is unavailable. Try again shortly.", "code": "store_error"}` | never |
+| 503 | Models still loading after `MODEL_READY_WAIT` | `{"detail": "models not ready"}` | once, with the wake-up message |
+| 502/503 | No body `code`: the host's proxy while the service wakes from sleep | (the host's) | once, with the wake-up message |
 | 500 | Anything else | `{"detail": "Something went wrong.", "code": "internal_error"}` | never |
+
+**Rate limit per client: 429 `rate_limited`.** Each client may ask `RATE_LIMIT_PER_MINUTE` questions in any 60 s (default 5) and `RATE_LIMIT_PER_DAY` per UTC day (default 30); `0` turns either off. Over it, `/ask` answers 429 with `code` `rate_limited`, `limit` `minute` or `day`, and `Retry-After` in seconds (to the end of the minute window, or to UTC midnight). A refused try (401, 422, 429) is not counted; every question that passes is, refusals included. The check runs before the model wait, any search or LLM call. It is separate from the daily token budget below, which caps the whole service.
+
+- **Counts in memory only.** A restart or a sleep resets them. Each IP is held only as a keyed hash (HMAC with a random key made at process start), never logged, never written to disk. The log says only `rate limited: per minute` (or `day`). Uvicorn's access lines show `-` in place of the client address (`src/api.py`, `NoClientAddress`).
+- **The client IP.** Behind Railway's proxy every request comes from the proxy, so the client is the **first entry of `X-Forwarded-For`**. The web page's `/api/ask` route sets that header to the visitor's IP (from Vercel's `x-forwarded-for`, else `x-real-ip`; only a valid IP is sent). The header is trusted only when `TRUST_FORWARDED_FOR` is on: `true`/`false`, blank → on when `RAILWAY_ENVIRONMENT_NAME` is set (Railway sets it on every deploy), off elsewhere, where the socket peer is used. Off locally because a caller could otherwise send a new "IP" with each request. In production only the page's route holds the shared secret, so only it can set the header on a counted request.
 
 **Daily limit: 429.** When the day's token budget (`LLM_DAILY_TOKEN_BUDGET`, UTC day) is spent, or the LLM provider answers 429 with a wait longer than `LLM_MAX_RETRY_WAIT` (its daily quota), `/ask` makes no (further) LLM call and returns HTTP **429**:
 
@@ -86,7 +94,7 @@ Clients should not retry it: the web page (`web/`) shows the text and never retr
 
 | Response field | Meaning |
 |---|---|
-| `answer` | The answer, or the no-evidence message. `【id】` citations are returned as `[id]` |
+| `answer` | The answer, or the no-evidence message, which always ends with a referral line ("If this is about a health condition, an injury, pain, medication or a diet, please see a doctor or physiotherapist (a registered dietitian for diets)."). `【id】` citations are returned as `[id]` |
 | `refused` | True if the question was short and off-topic, or no passage cleared the relevance threshold. Either way no LLM call was made |
 | `sources` | One entry per paper sent to the LLM, cited papers first. Empty when refused. `title`, `first_author`, `year`, `journal`, `doi` and `design` are left out when unknown |
 | `sources[].text_source` | Where the library's text of this paper comes from: `xml` (publisher full text), `pdf` or `abstract` (no full text or PDF available: the passages are from the abstract). Left out for an index built before the field existed |

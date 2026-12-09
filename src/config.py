@@ -22,8 +22,8 @@ MANIFEST_PATH = DATA_DIR / "curation_manifest.json"
 LLM_BASE_URL = os.getenv("LLM_BASE_URL") or "http://localhost:11434/v1"
 LLM_MODEL = os.getenv("LLM_MODEL") or "llama3.2:3b"  # local: llama3.1 (8B) froze an 8GB M3
 LLM_PROMPT_VERSION = os.getenv("LLM_PROMPT_VERSION") or "v1"  # src/prompts.py. v1 = best for the default
-# llama3.2:3b (good/ok/bad 0/4/3 vs 0/2/5 with v2). v2 = best for gpt-oss-120b (3/4/0); v6 = v2 + safety rule,
-# production from Dec 8: set it in .env.
+# llama3.2:3b (good/ok/bad 0/4/3 vs 0/2/5 with v2). v2 = best for gpt-oss-120b (3/4/0); v6 = v2 + safety rule
+# (production Dec 8); v7 = v6 with a stricter safety rule + referral line, production after feature/usage-limits.
 LLM_API_KEY = os.getenv("LLM_API_KEY") or ""
 try:
     LLM_EXTRA_PARAMS = json.loads(os.getenv("LLM_EXTRA_PARAMS") or "{}")  # provider-only request fields, as JSON
@@ -63,6 +63,22 @@ LLM_MAX_TOKENS = _number("LLM_MAX_TOKENS", None)  # output cap sent as max_token
 # Daily LLM token budget (src/budget.py): Groq usage in + out per UTC day, counted in the Qdrant collection
 # USAGE_COLLECTION. Blank = off (local dev, evals). Over it, /ask answers "daily limit" without calling the LLM.
 LLM_DAILY_TOKEN_BUDGET = _number("LLM_DAILY_TOKEN_BUDGET", None)
+# Per-client rate limit on /ask (src/ratelimit.py), counted in memory per IP, checked before search or the LLM.
+# Over it → 429 "rate_limited". 0 = off.
+RATE_LIMIT_PER_MINUTE = _number("RATE_LIMIT_PER_MINUTE", 5)
+RATE_LIMIT_PER_DAY = _number("RATE_LIMIT_PER_DAY", 30)
+
+
+def _trust_forwarded_for() -> bool:
+    """TRUST_FORWARDED_FOR=true/false; blank → on only on Railway (it sets RAILWAY_ENVIRONMENT_NAME), whose proxy
+    is always in front. Off locally: a direct caller could otherwise choose its own "IP" per request."""
+    raw = (os.getenv("TRUST_FORWARDED_FOR") or "").strip().lower()
+    if raw:
+        return raw == "true"
+    return bool(os.getenv("RAILWAY_ENVIRONMENT_NAME"))
+
+
+TRUST_FORWARDED_FOR = _trust_forwarded_for()
 USAGE_COLLECTION = "usage_daily"  # never an index: ingest, alias switches and migrate leave it alone
 LLM_TEMPERATURE = 0        # deterministic decoding so eval runs are repeatable
 LLM_SEED = 42

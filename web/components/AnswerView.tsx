@@ -16,12 +16,19 @@ function Warning({ data }: { data: AskResponse }) {
   return null;
 }
 
+// Every refusal ends with this referral line (the API's refusal text carries the same line).
+export const REFERRAL =
+  "If this is about a health condition, an injury, pain, medication or a diet, please see a doctor or " +
+  "physiotherapist (a registered dietitian for diets).";
+
 export function Refusal() {
   return (
     <div className="refusal">
       <b>No strong evidence in the library for this.</b>
       <br />
       Try a question about training, sets, reps, rest or nutrition for muscle.
+      <br />
+      {REFERRAL}
     </div>
   );
 }

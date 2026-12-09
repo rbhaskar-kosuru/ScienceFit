@@ -293,3 +293,12 @@ def test_rag_ranks_by_logit_and_thresholds_on_the_sigmoid(mem_store, monkeypatch
     assert [s["paper_id"] for s in res["sources"]] == ["on_2020", "edge_2022"]  # off_2021: sigmoid < 0.1
     logit_for.update(on_2020=-5.0, edge_2022=-4.0)
     assert rag.ask("how many sets for hypertrophy")["refused"]
+
+
+def test_a_server_client_keeps_no_idle_connection_open(monkeypatch):
+    """A pooled idle connection to Qdrant Cloud kept Railway awake (handoff SLEEP): server clients get no
+    keep-alive, so each request closes its connection."""
+    from src import store
+    client = store.connect(url="http://qdrant.test:6333", api_key="")
+    assert client._client._rest_args["limits"].max_keepalive_connections == 0
+    assert store.no_idle_connections().max_keepalive_connections == 0

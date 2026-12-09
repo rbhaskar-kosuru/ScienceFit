@@ -8,9 +8,13 @@ from .ingest import contextual_header
 from .store import VectorStore
 from .prompts import get_prompt
 
+# Every refusal ends with one referral line, whatever the question (no keyword filter): a refused health question
+# should still point to a professional.
+REFERRAL = ("If this is about a health condition, an injury, pain, medication or a diet, please see a doctor or "
+            "physiotherapist (a registered dietitian for diets).")
 NO_EVIDENCE = (
     "I couldn't find evidence for that in the ScienceFit library. "
-    "Try rephrasing, or ask about a topic the ingested papers cover."
+    "Try rephrasing, or ask about a topic the ingested papers cover.\n\n" + REFERRAL
 )
 
 CITATION = re.compile(r"\[([^\[\]]+)\](?!\()")  # [tag] but not markdown links [text](url)
