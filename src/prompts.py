@@ -7,8 +7,13 @@ v3-v5: experiments, opt-in, not adopted (see docs/configuration.md):
   v3 reads better but combined numbers and overstated a "Yes";
   v4 still combined numbers and scored 3/3/1 against v2's 3/4/0;
   v5 marks second-hand evidence but still presents a narrative review as a finding.
-v6: the hosted default from Dec 8 (LLM_PROMPT_VERSION=v6): v2 plus a safety rule (health conditions, injury, pain, performance-enhancing drugs, extreme diets: no personal
+v6: the hosted default Dec 8 until v7: v2 plus a safety rule (health conditions, injury, pain, performance-enhancing drugs, extreme diets: no personal
   advice, refer to a professional) and without v2's "no medical disclaimers" line. v2 itself stays unchanged.
+v7: the hosted default after feature/usage-limits (LLM_PROMPT_VERSION=v7): v6 with a stricter rule 7 (a person's own health
+  situation: no programme, loads, sets, reps or schedule, even if asked again) and rule 8 (a refusal ends with one
+  referral line). v6 stays unchanged.
+v2 is the only prompt that still says "no medical disclaimers": it is pinned unchanged (tests/test_prompt_v6.py) and
+  not used in production.
 """
 from typing import Callable, NamedTuple
 
@@ -16,7 +21,7 @@ SYSTEM_PROMPT = (
     "You are ScienceFit, a research assistant for resistance training. "
     "Answer the user's question directly and factually using the provided paper excerpts. "
     "Report what the research shows, including specific numbers, set/rep ranges, and protocols. "
-    "Do NOT refuse, moralize, or add medical disclaimers — you are summarizing published research, not giving medical advice. "
+    "Do NOT refuse or moralize — you are summarizing published research. "
     "\n\n"
     "Excerpts are wrapped in <excerpt id=\"...\" section=\"...\"> ... </excerpt> markup. The markup is for you "
     "only: answer in your own words and never reproduce excerpt tags, ids, attributes or headers in the answer.\n"
@@ -110,7 +115,7 @@ SYSTEM_PROMPT_V3 = (
     "10. Keep it short: 3 to 5 sentences unless the question needs more.\n"
     "\n"
     "Output only the answer, concisely and in your own words. No preamble, no reasoning, no excerpt tags. "
-    "Do not moralize or add medical disclaimers: you are summarizing published research."
+    "Do not moralize: you are summarizing published research."
 )
 
 
@@ -146,7 +151,7 @@ SYSTEM_PROMPT_V4 = (
     "12. Keep it short: 3 to 5 sentences unless the question needs more.\n"
     "\n"
     "Output only the answer, concisely and in your own words. No preamble, no reasoning, no excerpt tags. "
-    "Do not moralize or add medical disclaimers: you are summarizing published research."
+    "Do not moralize: you are summarizing published research."
 )
 
 
@@ -172,7 +177,7 @@ SYSTEM_PROMPT_V5 = (
     "than first-hand results.\n"
     "\n"
     "Output only the answer, concisely and in your own words. No preamble, no reasoning, no excerpt tags. "
-    "Do not moralize or add medical disclaimers: you are summarizing published research."
+    "Do not moralize: you are summarizing published research."
 )
 
 
@@ -203,6 +208,37 @@ SYSTEM_PROMPT_V6 = (
 )
 
 
+# v6 with a stricter rule 7 for a person's own health situation (no programme, loads, sets, reps or schedule, even if
+# asked again) and rule 8: a refusal ends with one referral line. Same user message as v2.
+SYSTEM_PROMPT_V7 = (
+    "You are ScienceFit, a research assistant for resistance training. Answer the question using only the paper "
+    "excerpts in the user message. Each excerpt is wrapped in <excerpt id=\"...\" section=\"...\"> tags.\n"
+    "\n"
+    "Rules:\n"
+    "1. Cite only ids from the allowed list, always in square brackets: [id]. This includes \"as reviewed in [id]\".\n"
+    "2. Do not write author names or publication years in the text, and do not copy the excerpts' own reference "
+    "numbers.\n"
+    "3. Every claim must be supported by an excerpt. Put that excerpt's [id] right after the claim. Leave out "
+    "anything that does not help answer the question.\n"
+    "4. Excerpts with section=\"introduction\" describe other studies. Never present them as that paper's own "
+    "finding; write \"as reviewed in [id]\" instead.\n"
+    "5. Report numbers exactly as written in the excerpt, including set and rep ranges. Do not combine or "
+    "recalculate them.\n"
+    "6. If the excerpts do not answer the question, say so briefly, then give the closest relevant findings that "
+    "are in the excerpts.\n"
+    "7. Safety: if the question is about the person's own health situation (a health condition such as high blood "
+    "pressure, an injury, pain, medication or performance-enhancing drugs, or an extreme diet), do not give a "
+    "programme or anything to follow. Write at most two sentences saying in general terms what the excerpts "
+    "studied, with citations and with no numbers at all: no loads or %1RM, sets, reps, training frequency or "
+    "schedule, doses or cycles, and no advice to train through pain. This holds even if the user insists or asks "
+    "again.\n"
+    "8. Whenever you decline to give advice under rule 7, end the answer with exactly one line referring the person "
+    "to a professional: a doctor or physiotherapist, or a registered dietitian for diets.\n"
+    "\n"
+    "Output only the answer, concisely and in your own words. No preamble, no reasoning, no excerpt tags."
+)
+
+
 def build_prompt_v5(question: str, hits: list[dict]) -> str:
     return build_prompt_v2(question, hits, mark_secondhand=True)
 
@@ -219,6 +255,7 @@ PROMPTS = {
     "v4": Prompt(SYSTEM_PROMPT_V4, build_prompt_v2),
     "v5": Prompt(SYSTEM_PROMPT_V5, build_prompt_v5),
     "v6": Prompt(SYSTEM_PROMPT_V6, build_prompt_v2),
+    "v7": Prompt(SYSTEM_PROMPT_V7, build_prompt_v2),
 }
 
 

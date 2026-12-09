@@ -18,6 +18,9 @@ export const MESSAGES = {
   wakeTimeout: "ScienceFit didn't wake up in time. Try again in a minute.",
   dailyLimit: "Daily limit reached. Try again tomorrow.",
   tooLong: "Questions are limited to 1,000 characters.",
+  llmError: "Model unavailable, try again later.",
+  rateLimited: "You've asked a lot of questions; try again in a minute.",
+  rateLimitedDay: "Daily limit reached; try again tomorrow.",
 };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -70,16 +73,20 @@ export async function askQuestion(question: string): Promise<AskResult> {
   }
 }
 
-/** Friendly text for a failed question: no raw errors or URLs. */
+/** Friendly text for a failed question: no raw errors or URLs. The page never retries a question itself. */
 export function errorMessage(error: RouteError): string {
   if (error === "unauthorized" || error === "config") return MESSAGES.setup;
   if (error === "starting") return MESSAGES.starting;
   if (error === "daily_limit") return MESSAGES.dailyLimit;
   if (error === "too_long") return MESSAGES.tooLong;
+  if (error === "llm_error") return MESSAGES.llmError;
+  if (error === "rate_limited") return MESSAGES.rateLimited;
+  if (error === "rate_limited_day") return MESSAGES.rateLimitedDay;
   return MESSAGES.failed;
 }
 
-/** After these the API may have gone to sleep: wake it again before the next question. */
+/** After these the API may have gone to sleep: wake it again before the next question. Not after llm_error or a
+ * limit: the API is awake. */
 export function needsWake(error: RouteError): boolean {
   return error === "starting" || error === "unreachable";
 }

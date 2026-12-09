@@ -15,13 +15,22 @@ function StatusLine({ visible }: { visible: boolean }) {
   );
 }
 
+export const DISCLAIMER =
+  "Not medical advice. For a health condition, injury or pain, see a doctor or physiotherapist. " +
+  "Questions are logged to improve the service (no IPs or accounts).";
+
+/** Always visible under the input, whatever the chat state. */
+export function Disclaimer() {
+  return <div className="hint" role="note">{DISCLAIMER}</div>;
+}
+
 export function ChatApp() {
   const { active, ask, busy, waking } = useChats();
   const footer = (
     <>
       <StatusLine visible={waking} />
       <Composer busy={busy} onAsk={ask} />
-      <div className="hint">Not medical advice. Check the cited papers.</div>
+      <Disclaimer />
     </>
   );
   return (

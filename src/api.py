@@ -14,7 +14,7 @@ from functools import lru_cache
 from typing import Callable
 from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -23,6 +23,7 @@ from . import config
 from .budget import DAILY_LIMIT_TEXT, DailyLimitReached, make_generate
 from .llm import LLMError, LLMQuotaError
 from .rag import RAG
+from .ratelimit import RateLimited, RateLimiter, client_ip
 from .redact import redact
 from .store import StoreError, VectorStore
 
@@ -31,6 +32,19 @@ WARM_UP_TEXT = "warm up"
 URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.I)  # logs name the service, never the request URL
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
 log = logging.getLogger("uvicorn.error")  # uvicorn prints this logger
+
+
+class NoClientAddress(logging.Filter):
+    """Uvicorn's access line starts with the client's address ("1.2.3.4:5678 - POST /ask 200"); replace it, so no
+    IP reaches the logs. The method, path and status stay (they show when the service was last called)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and record.args:
+            record.args = ("-",) + record.args[1:]
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(NoClientAddress())
 
 
 @dataclass
@@ -101,7 +115,7 @@ def warn_prompt_version() -> bool:
     if os.getenv("LLM_PROMPT_VERSION") or is_local(config.LLM_BASE_URL):
         return False
     log.warning("LLM_PROMPT_VERSION is not set for a hosted LLM (%s): using the code default %s; "
-                "set it explicitly (v6 for gpt-oss-120b)", config.LLM_MODEL, config.LLM_PROMPT_VERSION)
+                "set it explicitly (v7 for gpt-oss-120b)", config.LLM_MODEL, config.LLM_PROMPT_VERSION)
     return True
 
 
@@ -214,6 +228,17 @@ def checked_query(q: Query) -> Query:
     return q
 
 
+limiter = RateLimiter(config.RATE_LIMIT_PER_MINUTE, config.RATE_LIMIT_PER_DAY)
+
+
+def limited_query(request: Request, q: Query = Depends(checked_query)) -> Query:
+    """Per-client rate limit, after the secret and the length check and before the model wait, search or the LLM.
+    The IP is used for the count only: never logged, never stored on disk (src/ratelimit.py)."""
+    peer = request.client.host if request.client else None
+    limiter.check(client_ip(request.headers.get("x-forwarded-for"), peer, config.TRUST_FORWARDED_FOR))
+    return q
+
+
 def store_health(store: VectorStore) -> dict:
     try:
         chunks, error = store.count(), None
@@ -284,9 +309,17 @@ def question_too_long(request, exc: QuestionTooLong) -> JSONResponse:
     return error_reply(422, TOO_LONG, "question_too_long")
 
 
+@app.exception_handler(RateLimited)
+def rate_limited(request, exc: RateLimited) -> JSONResponse:
+    """Logs which limit was hit, never the client."""
+    log.warning("rate limited: per %s", exc.limit)
+    body = {"detail": exc.text, "code": "rate_limited", "limit": exc.limit}
+    return JSONResponse(body, status_code=429, headers={"Retry-After": str(exc.retry_after)})
+
+
 @app.post("/ask", dependencies=[Depends(require_secret)], response_model=AskResponse,
           response_model_exclude_unset=True)
-def ask(q: Query = Depends(checked_query), rag: RAG = Depends(get_rag)) -> dict | JSONResponse:
+def ask(q: Query = Depends(limited_query), rag: RAG = Depends(get_rag)) -> dict | JSONResponse:
     try:
         return rag.ask(q.question, top_k=q.top_k)
     except (DailyLimitReached, LLMQuotaError) as e:

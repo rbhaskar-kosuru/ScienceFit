@@ -69,6 +69,15 @@ def check_transport(url: str, api_key: str) -> None:
                          "(http with a key is allowed only for localhost / 127.0.0.1)")
 
 
+def no_idle_connections():
+    """httpx pool limits with no keep-alive: each request closes its connection when done. A pooled idle
+    connection to Qdrant Cloud stays open after an answer (httpx drops expired ones only on the next request), and
+    its TCP traffic counts as outbound activity, which kept the Railway service awake for hours. Costs one TLS
+    handshake per Qdrant call."""
+    import httpx
+    return httpx.Limits(max_keepalive_connections=0)
+
+
 @guarded("opening the store")
 def connect(path: Path | str = config.QDRANT_DIR, url: str | None = None, api_key: str | None = None):
     """A QdrantClient: `url` (default config.QDRANT_URL) for a server, else local mode at `path`
@@ -78,7 +87,8 @@ def connect(path: Path | str = config.QDRANT_DIR, url: str | None = None, api_ke
     api_key = config.QDRANT_API_KEY if api_key is None else api_key
     if url:
         check_transport(url, api_key)
-        return QdrantClient(url=url, api_key=api_key or None, timeout=30, prefer_grpc=False)
+        return QdrantClient(url=url, api_key=api_key or None, timeout=30, prefer_grpc=False,
+                            limits=no_idle_connections())
     if str(path) == ":memory:":
         return QdrantClient(location=":memory:")
     Path(path).mkdir(parents=True, exist_ok=True)

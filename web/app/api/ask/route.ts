@@ -1,4 +1,6 @@
-import { apiWasAsleep, askUpstream, ASK_TIMEOUT_MS, readConfig, type UpstreamResult } from "@/lib/server/upstream";
+import {
+  apiCode, apiWasAsleep, askUpstream, ASK_TIMEOUT_MS, readConfig, visitorIp, type UpstreamResult,
+} from "@/lib/server/upstream";
 import { MAX_QUESTION_CHARS, type RouteError } from "@/lib/routeErrors";
 
 export const dynamic = "force-dynamic";
@@ -19,17 +21,27 @@ async function readQuestion(request: Request): Promise<string> {
   }
 }
 
-function isTooLong(body: unknown): boolean {
-  return (body as { code?: unknown } | null)?.code === "question_too_long";
+/** 429: the per-client rate limit (per minute or per day) or the service's daily token budget. */
+function limitError(body: unknown): RouteError {
+  if (apiCode(body) !== "rate_limited") return "daily_limit";
+  return (body as { limit?: unknown }).limit === "day" ? "rate_limited_day" : "rate_limited";
+}
+
+/** 502/503 with an API error code is a real failure; without one the API is asleep or loading. */
+function unavailable(body: unknown): Response {
+  const code = apiCode(body);
+  if (code === "llm_error") return fail("llm_error", 502);
+  if (code === "store_error" || code === "internal_error") return fail("failed", 502);
+  return fail("starting", 503);
 }
 
 function toResponse(result: UpstreamResult): Response {
   if (result.kind !== "response") return fail("unreachable", 502);
   if (result.status === 200) return Response.json(result.body);
   if (result.status === 401) return fail("unauthorized", 401);
-  if (result.status === 429) return fail("daily_limit", 429);
-  if (result.status === 422 && isTooLong(result.body)) return fail("too_long", 422);
-  if (result.status === 502 || result.status === 503) return fail("starting", 503);
+  if (result.status === 429) return fail(limitError(result.body), 429);
+  if (result.status === 422 && apiCode(result.body) === "question_too_long") return fail("too_long", 422);
+  if (result.status === 502 || result.status === 503) return unavailable(result.body);
   return fail("failed", result.status === 500 ? 500 : 502);
 }
 
@@ -40,5 +52,5 @@ export async function POST(request: Request): Promise<Response> {
   const config = readConfig(ASK_TIMEOUT_MS);
   if (!config) return fail("config", 500);
   const wasAsleep = await apiWasAsleep(config);
-  return toResponse(await askUpstream(question, config, wasAsleep));
+  return toResponse(await askUpstream(question, config, wasAsleep, visitorIp(request.headers)));
 }

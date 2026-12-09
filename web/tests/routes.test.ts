@@ -128,6 +128,60 @@ describe("POST /api/ask", () => {
     expect(askMock).toHaveBeenCalledTimes(1);
   });
 
+  it("never retries llm_error (the API already retried) and returns llm_error", async () => {
+    askMock.mockResolvedValue(reply(502, { detail: "The language model is unavailable. Try again shortly.", code: "llm_error" }));
+    const response = await ask({ question: "q?" });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: "llm_error" });
+    expect(askMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("never retries store_error and reports a plain failure, not 'starting'", async () => {
+    askMock.mockResolvedValue(reply(503, { detail: "The paper index is unavailable. Try again shortly.", code: "store_error" }));
+    const response = await ask({ question: "q?" });
+    expect(await response.json()).toEqual({ error: "failed" });
+    expect(askMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries the loading 503 (no API code) once", async () => {
+    askMock.mockResolvedValueOnce(reply(503, { detail: "models not ready" })).mockResolvedValueOnce(reply(200, ANSWER));
+    expect((await ask({ question: "q?" })).status).toBe(200);
+    expect(askMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("never retries the per-minute rate limit and returns rate_limited", async () => {
+    askMock.mockResolvedValue(reply(429, { detail: "x", code: "rate_limited", limit: "minute" }));
+    const response = await ask({ question: "q?" });
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({ error: "rate_limited" });
+    expect(askMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns rate_limited_day for the per-client daily limit, without a retry", async () => {
+    askMock.mockResolvedValue(reply(429, { detail: "x", code: "rate_limited", limit: "day" }));
+    expect(await (await ask({ question: "q?" })).json()).toEqual({ error: "rate_limited_day" });
+    expect(askMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards the visitor's IP (first x-forwarded-for entry) as X-Forwarded-For", async () => {
+    askMock.mockResolvedValueOnce(reply(200, ANSWER));
+    await POST(new Request("http://page/api/ask", {
+      method: "POST", body: JSON.stringify({ question: "q?" }),
+      headers: { "x-forwarded-for": "203.0.113.7, 10.0.0.1" },
+    }));
+    expect(sentHeaders()["X-Forwarded-For"]).toBe("203.0.113.7");
+  });
+
+  it("falls back to x-real-ip and sends nothing that is not an IP", async () => {
+    askMock.mockResolvedValue(reply(200, ANSWER));
+    const post = (headers: Record<string, string>) =>
+      POST(new Request("http://page/api/ask", { method: "POST", body: JSON.stringify({ question: "q?" }), headers }));
+    await post({ "x-forwarded-for": "not-an-ip", "x-real-ip": "2001:db8::1" });
+    expect(sentHeaders(0)["X-Forwarded-For"]).toBe("2001:db8::1");
+    await post({ "x-forwarded-for": "1.2.3.4.5 <script>" });
+    expect(sentHeaders(1)).not.toHaveProperty("X-Forwarded-For");
+  });
+
   it("never retries a 422", async () => {
     askMock.mockResolvedValue(reply(422, { detail: [] }));
     expect((await ask({ question: "q?" })).status).toBe(502);

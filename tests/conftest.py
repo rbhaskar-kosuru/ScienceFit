@@ -8,7 +8,8 @@ import pytest
 BLANKED = ("LLM_BASE_URL", "LLM_MODEL", "LLM_PROMPT_VERSION", "LLM_API_KEY", "LLM_EXTRA_PARAMS",
            "OPENALEX_API_KEY", "OPENALEX_MAILTO", "QDRANT_URL", "QDRANT_API_KEY",
            "API_SHARED_SECRET", "CORS_ORIGINS", "LLM_TIMEOUT", "LLM_MAX_RETRIES", "LLM_MAX_RETRY_WAIT",
-           "LLM_MAX_TOKENS", "LLM_DAILY_TOKEN_BUDGET", "PORT", "DESIGN_LLM_TIEBREAK", "API_DOCS")
+           "LLM_MAX_TOKENS", "LLM_DAILY_TOKEN_BUDGET", "PORT", "DESIGN_LLM_TIEBREAK", "API_DOCS",
+           "RATE_LIMIT_PER_MINUTE", "RATE_LIMIT_PER_DAY", "TRUST_FORWARDED_FOR", "RAILWAY_ENVIRONMENT_NAME")
 for name in BLANKED:
     os.environ[name] = ""
 
@@ -52,6 +53,14 @@ def no_real_models_at_api_startup(monkeypatch):
     def real_models():
         raise AssertionError("tests must not load real models: monkeypatch src.api.build_rag")
     monkeypatch.setattr(api, "build_rag", real_models)
+
+
+@pytest.fixture(autouse=True)
+def no_rate_limit(monkeypatch):
+    """Tests post /ask many times from one client: the shared limiter is off; rate-limit tests set their own."""
+    from src import api
+    from src.ratelimit import RateLimiter
+    monkeypatch.setattr(api, "limiter", RateLimiter(per_minute=0, per_day=0))
 
 
 @pytest.fixture(autouse=True)
