@@ -17,9 +17,11 @@ from functools import wraps
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import config
+from . import config, logs
 from .ingest import contextual_header, is_secondhand
 from .redact import redact
+
+log = logs.get("store")
 
 POINT_NAMESPACE = uuid.UUID("5f0c6a52-3c1e-4a8e-9d0b-2a7e1c9b6f41")  # fixed: the same chunk always gets the same ID
 INTERNAL = ("fingerprint", "meta_hash")  # payload fields for ingest only; not returned with hits
@@ -222,6 +224,7 @@ class VectorStore:
         if mode not in config.SEARCH_MODES:
             raise ValueError(f"unknown search mode {mode!r}; use one of {config.SEARCH_MODES}")
         if self.count() == 0:
+            log.warning("search on an empty index: %s", self.name)
             return []
         named = self.has_sparse()
         if mode != "dense" and not named:
@@ -229,6 +232,7 @@ class VectorStore:
         hits = self._search(self._request(question, k, mode, named))
         if mode == "dense":
             hits = [{"distance": 1 - h["search_score"], **h} for h in hits]
+        log.debug("search: mode %s, k %d, %d hits", mode, k, len(hits))
         return hits
 
     def _request(self, question: str, k: int, mode: str, named: bool) -> dict:

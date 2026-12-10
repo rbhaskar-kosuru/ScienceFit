@@ -39,6 +39,8 @@ The status code is the same either way, so the host's health check and the page'
 
 ## POST /ask
 
+Every reply to `POST /ask` (success or error) carries an **`X-Request-ID`** header: the ID of the request's one `ask_trace` log line ([configuration.md → Reading traces](configuration.md#reading-traces)). Give it when reporting a problem; it identifies the line, not the visitor.
+
 ```bash
 curl -X POST http://localhost:8000/ask \
   -H "Content-Type: application/json" \
@@ -53,7 +55,7 @@ curl -X POST http://localhost:8000/ask \
 
 The success body is typed (Pydantic `AskResponse` / `Source` / `Chunk`, the `response_model`); fields a paper doesn't have are left out, not sent as `null`.
 
-**Errors.** Every error body is fixed text: never a stack trace, key, URL or the provider's own message. Failures (502/503/500 below) are logged server-side as one ERROR line with the exception type and its redacted message (URLs masked).
+**Errors.** Every error body is fixed text: never a stack trace, key, URL or the provider's own message. Failures (502/503/500 below) are logged server-side as one ERROR line with the exception type and its redacted message (URLs masked). Every outcome also writes one `ask_trace` line (the exception type only, never its message).
 
 | Status | When | Body | Web page retries? |
 |---|---|---|---|

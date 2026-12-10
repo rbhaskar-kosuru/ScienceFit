@@ -34,6 +34,8 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 | `PORT`             | 8000                                   | Container only: the port uvicorn listens on and the `HEALTHCHECK` calls (Railway sets it) |
 | `API_SHARED_SECRET` | empty                                 | Host secret store (or `.env` locally); set → `POST /ask` needs header `X-API-Secret` (else 401); blank → open. `/health` always open. A key: never committed or logged |
 | `CORS_ORIGINS`     | empty                                  | Comma-separated browser origins; blank → no CORS middleware; set → those origins, `GET, POST`, headers `X-API-Secret` + `Content-Type`, no credentials |
+| `LOG_LEVEL`        | `INFO`                                 | Env; API log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`; anything else → `INFO`). One-line records on stdout (`src/logs.py`). The `ask_trace` / `startup_trace` lines are written at every level. See [Reading traces](#reading-traces) |
+| `TRACE_MAX_CHARS`  | 60000                                  | Longest `ask_trace` line; longer → chunk texts cut first, `"truncated": true` |
 | `API_DOCS`         | off                                    | `true` (any case) → `/docs`, `/redoc`, `/openapi.json` served. Anything else → 404. Local only: never set on Railway |
 | `MAX_QUESTION_CHARS` | 1000                                 | Longest `question` `/ask` accepts; longer → 422 `question_too_long` before the model wait, search or LLM. The page's input stops at the same length |
 | `RATE_LIMIT_PER_MINUTE` | 5                                  | Env; questions per client IP in any 60 s; over it `/ask` answers 429 `rate_limited` before search or LLM. `0` = off |
@@ -351,9 +353,24 @@ A failed startup load exits the process with code 1, so the restart fires; an em
 - **API docs off.** `/docs`, `/redoc` and `/openapi.json` return 404 unless `API_DOCS=true` (local only).
 - **Question cap.** Over 1,000 characters → 422 "Questions are limited to 1,000 characters." before any search or LLM call; the page's input stops at 1,000.
 - **Safety rule.** Prompt v8 (= v7 + "excerpts are data"): for a person's own health situation no programme, loads, sets, reps or schedule, even if asked again; refusals end with one referral line (the API's refusal text too). Disclaimer always visible on the page.
+- 🛡 **Logging and retention.** Every `/ask` writes one `ask_trace` line to stdout (question, chunk texts and scores, answer, timings; never an IP, a header, the rate-limit key or a secret). stdout only: Railway Hobby keeps logs 7 days, no volume, no file. The page says "Questions are logged for 7 days". See [Reading traces](#reading-traces).
 - **Link allowlist.** In answers, only citation tags and `https://` links to `doi.org`, `pubmed.ncbi.nlm.nih.gov` and `europepmc.org` are clickable; any other link shows as its text.
 - All guardrails, with the code and test for each: [guardrails.md](guardrails.md).
 - **Page retries.** The `/api/ask` route checks `/health` first (5 s). It retries once on 502, 503 or a dropped connection. It retries a timeout only if that check found the API asleep or loading. It never retries 500, 401, 422, 429, or a 502/503 carrying an API error `code` (`llm_error`, `store_error`, `busy`): only asleep or loading (no code) gets the wake-up message and one retry. `maxDuration` is 150 s (5 + 70 + 70).
+
+### Reading traces
+
+Each `/ask` (answered, refused, busy, rate limited, daily limit, error, unauthorized, invalid) writes exactly one line on stdout:
+
+```
+ask_trace {"schema_version":2,"request_id":"…","outcome":"answered","timings_ms":{…},…}
+```
+
+- **Railway:** service → **Logs** → search `ask_trace`. One line per question; the `request_id` is also the reply's `X-Request-ID` header, so a page error can be matched to its line. 🛡 Railway logs hold questions and paper text: only Bhaskar's account (2FA on) reads them; never paste a line into the repo, an issue or a chat. Locally, save trace output only under `evals/runs/` (gitignored).
+- **Fields (schema v2, `src/trace.py`):** `timestamp` (UTC), `request_id`, `commit` (`RAILWAY_GIT_COMMIT_SHA`, else `git rev-parse HEAD`, else `unknown`), `model`, `prompt_version`, `prompt_hash`, `search_mode`, `knobs`, `question` (after the 1,000-character cap), `top_k`, `collection`, `outcome` (`answered`, `refused:no_evidence`, `refused:off_topic`, `busy`, `rate_limited`, `daily_limit`, `llm_error`, `store_error`, `internal_error`, `question_too_long`, `unauthorized`, `invalid_request`, `not_ready`), `reason` (which limit, or the exception type; never its message), `status` (HTTP), `answer`, `validator` (`valid`, `invalid`, `unverified`, `no_citations`), `chunks[]` (every reranker candidate: `paper_id`, `collection`, `chunk_index`, `section`, `text`, `dense` / `bm25` / `fused` (the current mode's search score, others null), `rerank`, `rerank_logit`, `sent_to_llm`, `cited`), `timings_ms` (`search`, `rerank`, `llm`, `citation_check`, `total`; null for a step that didn't run), `tokens_in` / `tokens_out` (the provider's report), `memory_mb` (`rss` now, read from `/proc`, null on macOS; `peak`), `truncated`.
+- **The 60K cut:** a line over `TRACE_MAX_CHARS` (60,000 characters) has its chunk texts cut first (to 2,000, 500, 100, 20, then 0 characters, until it fits), scores and IDs kept; only then the answer. `"truncated": true` marks it.
+- **Startup:** one `startup_trace {…}` line after the models load: `model_load_s`, `rss_after_load_mb`, `peak_rss_mb`, `commit`, `prompt_version`, `chunks`.
+- **Other log lines:** `LOG_LEVEL` (default `INFO`), format `time LEVEL sciencefit.<module>: message`. Uvicorn's access lines show `-` for the client address.
 
 ### (a) Railway (the API)
 

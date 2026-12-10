@@ -249,7 +249,8 @@ def answer(ctx: Context, q: dict) -> tr.Trace:
     if res["hits"]:
         generate(ctx, trace, q["question"], res["hits"])
     cited = set(trace.validator["cited"]) if trace.validator else set()
-    trace.chunks = tr.chunk_traces(res["reranked"], res["hits"], cited, keep_text=True)
+    trace.chunks = tr.chunk_traces(res["reranked"], res["hits"], cited, keep_text=True,
+                                  collection=ctx.collection)
     trace.latency_ms["total"] = round((time.perf_counter() - t0) * 1000, 1)
     return trace
 

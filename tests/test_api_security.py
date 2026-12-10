@@ -37,7 +37,7 @@ class CountingRAG:
     def __init__(self):
         self.questions = []
 
-    def ask(self, question, top_k):
+    def ask(self, question, top_k, record=None):
         self.questions.append(question)
         return {"answer": "ok", "refused": False, "sources": [], "unverified_citations": [], "no_citations": False}
 

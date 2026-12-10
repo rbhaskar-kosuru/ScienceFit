@@ -20,6 +20,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
 
+from . import logs
+
+log = logs.get("ratelimit")
 MINUTE = 60.0
 PER_MINUTE_TEXT = "You've asked a lot of questions; try again in a minute."
 PER_DAY_TEXT = "Daily limit reached; try again tomorrow."
@@ -90,6 +93,8 @@ class RateLimiter:
         """Today's counts; a new UTC day starts empty."""
         day = self.today()
         if day != self._day:
+            if self._day:
+                log.info("new UTC day: per-day counts reset (%d clients yesterday)", len(self._daily))
             self._day, self._daily = day, {}
         return self._daily
 

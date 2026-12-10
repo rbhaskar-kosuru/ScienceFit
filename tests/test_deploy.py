@@ -154,7 +154,7 @@ class BrokenClient:
 def test_fail_closed_a_broken_counter_refuses_with_store_error_and_logs_without_url_or_key(monkeypatch, caplog):
     monkeypatch.setattr(config, "QDRANT_API_KEY", FAKE_QDRANT_KEY)
     b = make_budget(client=BrokenClient())
-    with caplog.at_level(logging.ERROR, logger="uvicorn.error"), pytest.raises(StoreError) as e:
+    with caplog.at_level(logging.ERROR, logger="sciencefit"), pytest.raises(StoreError) as e:
         b.reserve(10)
     assert "usage counter: reserving failed (RuntimeError" in caplog.text
     assert FAKE_QDRANT_KEY not in caplog.text + str(e.value) and "cluster.example" not in caplog.text + str(e.value)
@@ -165,7 +165,7 @@ def test_a_failed_correction_only_logs_and_keeps_the_reservation(monkeypatch, ca
     r = b.reserve(400)
     real = b.client
     b.client = BrokenClient()
-    with caplog.at_level(logging.ERROR, logger="uvicorn.error"):
+    with caplog.at_level(logging.ERROR, logger="sciencefit"):
         b.correct(r, 10)  # never raises: the answer is already made
     b.client = real
     assert "usage counter: correcting failed" in caplog.text and b.used() == 400
@@ -326,7 +326,7 @@ class RaisingRAG:
     def __init__(self, error):
         self.error = error
 
-    def ask(self, question, top_k):
+    def ask(self, question, top_k, record=None):
         raise self.error
 
 

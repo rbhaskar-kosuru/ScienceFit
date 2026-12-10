@@ -17,7 +17,7 @@ function StatusLine({ visible }: { visible: boolean }) {
 
 export const DISCLAIMER =
   "Not medical advice. For a health condition, injury or pain, see a doctor or physiotherapist. " +
-  "Questions are logged to improve the service (no IPs or accounts).";
+  "Questions are logged for 7 days to improve the service (no IPs or accounts).";
 
 /** Always visible under the input, whatever the chat state. */
 export function Disclaimer() {
