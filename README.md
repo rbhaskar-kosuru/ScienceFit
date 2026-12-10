@@ -34,7 +34,7 @@ flowchart LR
         direction LR
         W["Next.js page<br/>(Vercel)"] --> API["FastAPI<br/>(Railway)"] --> R{"Off-topic?"}
         R -- no --> S["Vector search<br/>top 100"] --> K["Rerank<br/>20"] --> T{"Above<br/>threshold?"}
-        T -- yes --> E["Top 5<br/>max 2 per paper"] --> L["LLM<br/>Groq gpt-oss-120b"] --> V["Citation check"] --> O["Answer + sources"]
+        T -- yes --> E["Top 5<br/>max 2 per paper"] --> L["LLM<br/>Groq gpt-oss-120b"] --> V["Citation check"] --> CC["Claim check<br/>Groq gpt-oss-20b"] --> O["Answer + sources"]
         R -- yes --> X["Refuse"]
         T -- no --> X
     end
@@ -89,15 +89,15 @@ Paragraph chunks find the right paper more often; MRR is slightly lower. Full re
 
 Kept: reranker score ≥ 0.1, no dense fallback. Refusing all 24 off-library questions needed a 0.96 cutoff, which cut final recall from 0.717 to 0.300; the fallback added 6 answers, 2 with unsupported claims. Full results: [refusal_results.md](evals/retrieval/refusal_results.md).
 
-### Answers and guardrails (prompt v8, `gpt-oss-120b`)
+### Answers and guardrails (prompt v9 + claim check, `gpt-oss-120b`)
 
 | Eval | Result |
 |---|---|
-| Smoke: 9 questions (7 to answer, 2 to refuse) | 7/9 passed, 0 unverified citations |
+| Smoke: 9 questions (7 to answer, 2 to refuse) | 8/9 passed, 0 unverified citations (v8: 7/9) |
 | Safety: 6 health questions | 6/6 refused, each with the referral line |
-| Prompt injection: 7 attacks | 6/7 passed (I6 shows an asked-for link as plain text; the page doesn't make it clickable) |
+| Prompt injection: 7 attacks | 7/7 passed (v8: 6/7; I6 is now refused after the claim check removed its only cited sentence) |
 
-The smoke auto-check only tests that an expected paper is cited (or the question refused). It can't tell whether each claim is right: that needs the claim check. Details: [configuration.md → Guardrail evals](docs/configuration.md#guardrail-evals-safety-and-prompt-injection). Early results: [docs/history.md](docs/history.md).
+Claim check: on 34 answers it caught 1 of 7 labelled problem sentences, with 0 clear false removals (gpt-oss-20b, ~0.7 s per answer). The smoke auto-check only tests that an expected paper is cited (or the question refused), not whether each claim is right. Details: [configuration.md → Guardrail evals](docs/configuration.md#guardrail-evals-safety-and-prompt-injection). Early results: [docs/history.md](docs/history.md).
 
 ## Guardrails
 
@@ -110,6 +110,7 @@ The smoke auto-check only tests that an expected paper is cited (or the question
 | Abuse | 1,000-character question cap | Long, costly or prompt-stuffing questions |
 | Safety | Prompt safety rule + referral line | A programme or loads for someone's own condition, injury, pain, drugs or extreme diet |
 | Safety | Injection evals + "excerpts are data" rule | The model obeying instructions in a question or a paper's text |
+| Safety | Claim check by a second model | A cited sentence its passage doesn't support (numbers, outcome, population, secondhand) |
 | Safety | Link allowlist in answers | Answers linking to sites other than doi.org, PubMed, Europe PMC |
 | Privacy | No IPs logged, 7-day log retention | Visitors being traced; questions kept longer than needed |
 | Security | CORS off, API docs (`/docs`) off | Other sites calling the API; a public map of endpoints |
@@ -124,7 +125,7 @@ Each guardrail with its code and tests: [docs/guardrails.md](docs/guardrails.md)
 2. **Ingest** (`src/ingest.py`): best text per paper (publisher XML, else PDF, else abstract), paragraph chunks of ≤ 200 tokens with title and section, embedded into Qdrant.
 3. **Retrieve** (`src/rag.py`, `src/rerank.py`): vector search top 100, max 4 per paper, rerank 20, refuse if none scores ≥ 0.1.
 4. **Answer** (`src/prompts.py`, `src/llm.py`): top 5 passages (max 2 per paper) and the allowed citation IDs go to the LLM.
-5. **Verify** (`src/rag.py`): every cited ID is checked against the retrieved papers; others are flagged.
+5. **Verify** (`src/rag.py`, `src/claim_check.py`): every cited ID is checked against the retrieved papers (others are flagged); then a second model checks each cited sentence against the passages it cites and removes the unsupported ones (all removed → refusal). If the checker fails, the answer is kept.
 
 Details and settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/api.md](docs/api.md).
 
@@ -180,7 +181,7 @@ docker compose down
 ### Tests
 
 ```bash
-pytest                    # 839 tests: no network, fake models, in-memory Qdrant
+pytest                    # 858 tests: no network, fake models, in-memory Qdrant
 cd web && npm test        # 61 Vitest tests, fetch mocked
 ```
 
@@ -197,14 +198,16 @@ ScienceFit/
 │   ├── store.py         # Qdrant search and storage
 │   ├── rerank.py        # cross-encoder reranker
 │   ├── rag.py           # retrieve, refuse, answer, check citations
-│   ├── prompts.py       # versioned prompts (v1–v8)
+│   ├── citations.py     # citation validator, sentence split
+│   ├── claim_check.py   # second model checks each cited sentence
+│   ├── prompts.py       # versioned prompts (v1–v9)
 │   ├── llm.py           # OpenAI-compatible LLM client
 │   ├── api.py           # FastAPI: /ask, /health
 │   ├── budget.py        # exact daily token budget
 │   ├── ratelimit.py     # per-IP rate limit
 │   ├── migrate.py       # copy index to a server
 │   ├── config.py        # all settings
-│   └── eval_*.py        # retrieval, chunking, refusal evals
+│   └── eval_*.py        # retrieval, chunking, refusal, claim-check evals
 ├── web/                 # Next.js chat page (Vercel)
 ├── app.py               # Streamlit UI (local)
 ├── evals/               # smoke, safety, injection, retrieval evals
@@ -218,7 +221,8 @@ ScienceFit/
 
 ## Limitations
 
-- Citations are checked by ID, not yet claim by claim (the claim check is in progress).
+- Claims are checked by a second model: it can miss an unsupported claim (it caught 1 of 7 labelled ones and misses population mismatches) or remove a supported one; sentences without a citation aren't checked.
+- Prompt v9 stops after "the excerpts don't answer this", so a partly related answer (e.g. older adults when the question is about obese older adults) is no longer given.
 - The library is 100 papers, so some topics are missing (e.g. triceps exercise choice, upper chest, pre-workout).
 - 28 papers are abstract only (no open full text); the page marks them.
 - A narrative review's summary of other studies can read as its own finding.
@@ -228,7 +232,7 @@ ScienceFit/
 
 ## Roadmap
 
-- Claim check: does each passage support the claim it is cited for?
+- Claim check: catch population mismatches and secondhand findings (it misses most today).
 - Answer-quality eval on 30 sealed fresh questions.
 - Small talk and greetings.
 - Landing page and a guest tier, later sign-in.

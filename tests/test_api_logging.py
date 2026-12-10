@@ -21,7 +21,7 @@ SENSITIVE = {"X-API-Secret": SECRET, "X-ScienceFit-Client-IP": VISITOR_IP, "X-Fo
              "User-Agent": "UA-test-agent/9.9", "Cookie": "session=cookie-test-value"}
 V2_FIELDS = {"schema_version", "timestamp", "request_id", "commit", "model", "prompt_version", "prompt_hash",
              "search_mode", "knobs", "question", "top_k", "collection", "outcome", "reason", "status", "answer",
-             "validator", "chunks", "timings_ms", "tokens_in", "tokens_out", "memory_mb", "truncated"}
+             "validator", "claim_check", "chunks", "timings_ms", "tokens_in", "tokens_out", "memory_mb", "truncated"}
 CHUNK_FIELDS = {"paper_id", "collection", "text", "dense", "bm25", "fused", "rerank"}
 
 

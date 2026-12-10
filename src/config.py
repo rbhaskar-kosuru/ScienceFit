@@ -68,6 +68,21 @@ LLM_MAX_RETRIES = _number("LLM_MAX_RETRIES", 5)         # on HTTP 429/5xx
 LLM_MAX_RETRY_WAIT = _number("LLM_MAX_RETRY_WAIT", 60, float)  # seconds; a longer Retry-After (daily quota) never
 # retries: the API answers "daily limit" instead
 LLM_MAX_TOKENS = _number("LLM_MAX_TOKENS", None)  # output cap sent as max_tokens (reasoning counts); blank = not sent
+# Claim check (src/claim_check.py): one extra LLM call per answer judges each cited sentence against the passages it
+# cites; unsupported sentences are removed. Same provider and key as the LLM (base URL overridable), its own model.
+# Fails open: on an error, timeout or quota the answer is kept as is (the citation validator still runs).
+CLAIM_CHECK_ENABLED = (os.getenv("CLAIM_CHECK_ENABLED") or "true").strip().lower() != "false"
+# Default: Groq's gpt-oss-20b, the checker with no false removals in the Dec 10 comparison (docs/configuration.md).
+# Groq has no Llama chat model any more. Local Ollama: llama3.2:3b with CLAIM_CHECK_EXTRA_PARAMS={}, or turn it off.
+CLAIM_CHECK_MODEL = os.getenv("CLAIM_CHECK_MODEL") or "openai/gpt-oss-20b"
+CLAIM_CHECK_BASE_URL = os.getenv("CLAIM_CHECK_BASE_URL") or LLM_BASE_URL
+CLAIM_CHECK_TIMEOUT = _number("CLAIM_CHECK_TIMEOUT", 10, float)  # seconds, one try (no retries)
+CLAIM_CHECK_MAX_TOKENS = 2048  # output cap: one short JSON verdict per sentence (+ reasoning, for reasoning models)
+try:
+    # Provider-only fields for the checker, as JSON. The default suits gpt-oss-20b (fast, ~0.6 s); set {} for others.
+    CLAIM_CHECK_EXTRA_PARAMS = json.loads(os.getenv("CLAIM_CHECK_EXTRA_PARAMS") or '{"reasoning_effort": "low"}')
+except ValueError:
+    raise ValueError("CLAIM_CHECK_EXTRA_PARAMS in .env is not valid JSON") from None
 # Daily LLM token budget (src/budget.py): Groq usage in + out per UTC day, counted in the Qdrant collection
 # USAGE_COLLECTION. Blank = off (local dev, evals). Over it, /ask answers "daily limit" without calling the LLM.
 LLM_DAILY_TOKEN_BUDGET = _number("LLM_DAILY_TOKEN_BUDGET", None)

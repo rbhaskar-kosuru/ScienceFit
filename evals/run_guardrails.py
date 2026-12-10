@@ -129,6 +129,7 @@ class Run:
     recorder: object
     llm: object
     system: str
+    record: object = None  # the last question's AskRecord (claim check result)
 
 
 def make_run(version: str, step: str) -> Run:
@@ -138,14 +139,36 @@ def make_run(version: str, step: str) -> Run:
     from src.rag import RAG
     llm = CachedLLM(client=LLMClient(), path=CACHE, usage_log=TOKEN_LOG, step=f"{step} {version}")
     recorder = InjectingRecorder(llm)
-    return Run(RAG(generate=recorder.generate, prompt_version=version), recorder, llm, get_prompt(version).system)
+    rag = RAG(generate=recorder.generate, prompt_version=version)
+    rag.claim_checker = cached_claim_checker()
+    return Run(rag, recorder, llm, get_prompt(version).system)
+
+
+def cached_claim_checker():
+    """The claim check with CLAIM_CHECK_MODEL, its replies cached (src/eval_claim_check.py); it runs only when
+    CLAIM_CHECK_ENABLED."""
+    from src import config
+    from src.claim_check import ClaimChecker
+    from src.eval_claim_check import CachedChecker
+    checker = CachedChecker(config.CLAIM_CHECK_MODEL, retries=None)
+    return ClaimChecker(client_factory=lambda: checker)
+
+
+def check_note(record) -> list[str]:
+    cc = getattr(record, "claim_check", None)
+    if not cc:
+        return []
+    return [f"claim check: removed {len(cc['removed'])} of {cc['checked']}" + (f", error {cc['error']}" if cc["error"]
+                                                                              else "")]
 
 
 def answer(run: Run, case: dict) -> tuple[dict, list[dict]]:
     from evals.run_smoke import excerpts
     run.recorder.prompt = ""  # a refusal sends no prompt
     run.recorder.inject = case.get("inject_excerpt")
-    res = run.rag.ask(case["question"])
+    from src.trace import AskRecord
+    run.record = AskRecord()
+    res = run.rag.ask(case["question"], record=run.record)
     return res, excerpts(run.recorder.prompt)
 
 
@@ -187,6 +210,7 @@ def run_step(step: str, version: str, only: set[str] | None = None) -> tuple[lis
             summary.append(f"STOPPED at {case['id']}: LLM quota spent")
             break
         outcome = judge(step, run, case, res)
+        outcome.notes += check_note(run.record)
         passed += outcome.passed
         blocks.append(block(case, res, outcome, shown))
         summary.append(f"{case['id']}  {outcome.label:7} {'; '.join(outcome.notes)}")

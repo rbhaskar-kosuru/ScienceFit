@@ -226,12 +226,12 @@ def test_v8_is_v7_plus_the_excerpts_are_data_line_with_v2s_user_message():
     assert all(line in SYSTEM_PROMPT_V8.split("\n") for line in SYSTEM_PROMPT_V7.split("\n"))
 
 
-def test_the_prompt_warning_suggests_v8(monkeypatch, caplog):
+def test_the_prompt_warning_suggests_v9(monkeypatch, caplog):
     monkeypatch.delenv("LLM_PROMPT_VERSION", raising=False)
     monkeypatch.setattr(config, "LLM_BASE_URL", "https://api.example.test/v1")
     with caplog.at_level(logging.WARNING, logger="sciencefit"):
         assert api.warn_prompt_version()
-    assert "v8 for gpt-oss-120b" in caplog.text
+    assert "v9 for gpt-oss-120b" in caplog.text
 
 
 # --- /ask with the budget: daily limit and fail closed ---

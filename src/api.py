@@ -137,7 +137,7 @@ def warn_prompt_version() -> bool:
     if os.getenv("LLM_PROMPT_VERSION") or is_local(config.LLM_BASE_URL):
         return False
     log.warning("LLM_PROMPT_VERSION is not set for a hosted LLM (%s): using the code default %s; "
-                "set it explicitly (v8 for gpt-oss-120b)", config.LLM_MODEL, config.LLM_PROMPT_VERSION)
+                "set it explicitly (v9 for gpt-oss-120b)", config.LLM_MODEL, config.LLM_PROMPT_VERSION)
     return True
 
 
