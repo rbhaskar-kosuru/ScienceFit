@@ -3,10 +3,13 @@ import re
 import math
 import argparse
 
-from . import config, llm
+from . import config, llm, logs
 from .ingest import contextual_header
 from .store import VectorStore
 from .prompts import get_prompt
+from .trace import AskRecord
+
+log = logs.get("rag")
 
 # Every refusal ends with one referral line, whatever the question (no keyword filter): a refused health question
 # should still point to a professional.
@@ -38,24 +41,45 @@ class RAG:
         self.generate = generate
         self.prompt = get_prompt(prompt_version or config.LLM_PROMPT_VERSION)
 
-    def ask(self, question: str, top_k: int = config.TOP_K) -> dict:
-        hits = self.retrieve(question, top_k)["hits"]
+    def ask(self, question: str, top_k: int = config.TOP_K, record: AskRecord | None = None) -> dict:
+        """`record` (the API's trace) gets step times, the candidates, the hits, the validator result and the
+        provider's token usage. Nothing else changes with it."""
+        rec = record if record is not None else AskRecord()
+        res = self.retrieve(question, top_k, rec)
+        rec.reranked, rec.hits, rec.refused = res["reranked"], res["hits"], res["refused"]
+        hits = res["hits"]
         if not hits:
+            log.debug("refused: %s", res["refused"])
             return response(NO_EVIDENCE, refused=True)
-        answer = normalise_brackets(self.generate(self.prompt.system, self.prompt.build(question, hits)))
-        cited, unverified = validate_citations(answer, {h["paper"] for h in hits})
+        answer = self._generate(question, hits, rec)
+        with rec.step("citation_check"):
+            cited, unverified = validate_citations(answer, {h["paper"] for h in hits})
+        rec.validator = validator_result(cited, unverified)
+        log.debug("answered: %d hits, %d cited, %d unverified", len(hits), len(cited), len(unverified))
         return response(answer, sources=sources(hits, cited), unverified=unverified)
 
-    def retrieve(self, question: str, top_k: int = config.TOP_K) -> dict:
+    def _generate(self, question: str, hits: list[dict], rec: AskRecord) -> str:
+        """The LLM step; the token usage is read even when the call fails (BudgetedGenerate keeps it per thread)."""
+        try:
+            with rec.step("llm"):
+                return normalise_brackets(self.generate(self.prompt.system, self.prompt.build(question, hits)))
+        finally:
+            rec.usage = dict(getattr(self.generate, "usage", None) or {})
+
+    def retrieve(self, question: str, top_k: int = config.TOP_K, record: AskRecord | None = None) -> dict:
         """The search path ask() uses, every stage kept (the retrieval eval scores them): "pool" (vector search),
         "reranked" (the capped candidates, reranked, before the threshold and the top-k cut) and "hits" (what the
         LLM gets). "refused": "off_topic", "no_relevant" or None. "no_relevant": nothing above MIN_RERANK_SCORE and,
         if MIN_SEARCH_SCORE is set and the top search score reaches it, nothing above MIN_FALLBACK_RERANK either.
-        Settings are read at call time, so the eval can override them at run time."""
+        Settings are read at call time, so the eval can override them at run time. `record` gets the search and
+        rerank times."""
+        rec = record if record is not None else AskRecord()
         if off_topic(question):
             return {"pool": [], "reranked": [], "hits": [], "refused": "off_topic"}
-        pool = self.store.query(question, k=config.CANDIDATE_POOL, mode=config.SEARCH_MODE)
-        reranked = self.rerank(question, select(pool, config.CANDIDATE_K, config.CANDIDATE_PER_PAPER))
+        with rec.step("search"):
+            pool = self.store.query(question, k=config.CANDIDATE_POOL, mode=config.SEARCH_MODE)
+        with rec.step("rerank"):
+            reranked = self.rerank(question, select(pool, config.CANDIDATE_K, config.CANDIDATE_PER_PAPER))
         relevant = [h for h in reranked if h["relevance"] >= config.MIN_RERANK_SCORE]
         if not relevant and close_match(pool):
             relevant = [h for h in reranked if h["relevance"] >= config.MIN_FALLBACK_RERANK]
@@ -144,6 +168,13 @@ def validate_citations(answer: str, allowed: set[str]) -> tuple[set[str], list[s
             elif tag not in unverified:
                 unverified.append(tag)
     return cited, unverified
+
+
+def validator_result(cited: set[str], unverified: list[str]) -> dict:
+    """For the trace: "valid" = retrieved paper IDs cited; "invalid" = paper-ID-shaped tags not retrieved;
+    "unverified" = every citation that failed (invalid + author-style, e.g. [Smith 2019])."""
+    return {"valid": sorted(cited), "invalid": [t for t in unverified if PAPER_ID.fullmatch(t)],
+            "unverified": list(unverified), "no_citations": not cited}
 
 
 def sources(hits: list[dict], cited: set[str]) -> list[dict]:

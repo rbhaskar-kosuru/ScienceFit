@@ -59,7 +59,7 @@ def test_a_4th_request_while_3_are_answering_is_503_busy_with_no_search_or_llm_c
     tc, rag = counting
     for _ in range(3):
         assert api.slots.take()  # three answers in progress
-    with caplog.at_level(logging.WARNING, logger="uvicorn.error"):
+    with caplog.at_level(logging.WARNING, logger="sciencefit"):
         r = answer(tc)
     assert r.status_code == 503 and r.json() == {"detail": "ScienceFit is busy, try again in a moment.", "code": "busy"}
     assert rag.questions == [] and "busy: 3 answers already running" in caplog.text
@@ -81,7 +81,7 @@ def test_real_concurrent_requests_the_4th_is_busy(monkeypatch):
     inside, release = threading.Semaphore(0), threading.Event()
 
     class BlockingRAG:
-        def ask(self, question, top_k):
+        def ask(self, question, top_k, record=None):
             inside.release()
             release.wait(5)
             return {"answer": "ok", "refused": False, "sources": [], "unverified_citations": [], "no_citations": False}
@@ -107,7 +107,7 @@ def test_real_concurrent_requests_the_4th_is_busy(monkeypatch):
 
 def test_a_failed_answer_gives_its_slot_back(monkeypatch):
     class Failing:
-        def ask(self, question, top_k):
+        def ask(self, question, top_k, record=None):
             raise RuntimeError("boom")
     monkeypatch.setattr(api, "limiter", limiter(per_minute=0, per_day=0))
     monkeypatch.setattr(api, "slots", api.AnswerSlots(1))
@@ -229,7 +229,7 @@ def test_v8_is_v7_plus_the_excerpts_are_data_line_with_v2s_user_message():
 def test_the_prompt_warning_suggests_v8(monkeypatch, caplog):
     monkeypatch.delenv("LLM_PROMPT_VERSION", raising=False)
     monkeypatch.setattr(config, "LLM_BASE_URL", "https://api.example.test/v1")
-    with caplog.at_level(logging.WARNING, logger="uvicorn.error"):
+    with caplog.at_level(logging.WARNING, logger="sciencefit"):
         assert api.warn_prompt_version()
     assert "v8 for gpt-oss-120b" in caplog.text
 

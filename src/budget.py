@@ -11,14 +11,13 @@ Fail closed: if the counter can't be read or written when reserving, the questio
 store_error), never answered unmetered. A failed correction after an answer only logs: the reservation, an upper
 bound, stays counted.
 """
-import logging
 import math
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
 
-from . import config
+from . import config, logs
 from .llm import LLMClient
 from .redact import redact
 from .store import URL, StoreError
@@ -26,7 +25,7 @@ from .store import URL, StoreError
 DAILY_LIMIT_TEXT = "Daily limit reached. Try again tomorrow."
 CHARS_PER_TOKEN = 3  # conservative: English runs ~4 characters per token, so the estimate is high, not low
 DEFAULT_OUTPUT_RESERVE = 4096  # reserved for the answer when LLM_MAX_TOKENS is blank (no output cap sent)
-log = logging.getLogger("uvicorn.error")
+log = logs.get("budget")
 
 
 class DailyLimitReached(Exception):
@@ -129,20 +128,27 @@ class DailyBudget:
 
 class BudgetedGenerate:
     """The RAG's generate(system, prompt): reserves, calls the LLM, corrects to the reported usage (on success or
-    failure). With no budget it just calls the LLM."""
+    failure). With no budget it just calls the LLM. `usage` is the provider's token report for this thread's last
+    call ({} if none): up to MAX_CONCURRENT_ANSWERS calls share one instance, each in its own request thread."""
 
     def __init__(self, budget: DailyBudget | None, client_factory: Callable[[], LLMClient] = LLMClient):
         self.budget, self.client_factory = budget, client_factory
+        self._local = threading.local()
+
+    @property
+    def usage(self) -> dict:
+        return getattr(self._local, "usage", {})
 
     def __call__(self, system: str, prompt: str) -> str:
+        self._local.usage = {}
         client = self.client_factory()
-        if self.budget is None:
-            return client.generate(system, prompt)
-        reservation = self.budget.reserve(estimate_tokens(system, prompt))
+        reservation = self.budget.reserve(estimate_tokens(system, prompt)) if self.budget else None
         try:
             return client.generate(system, prompt)
         finally:
-            self.budget.correct(reservation, usage_tokens(client.last_usage))
+            self._local.usage = client.last_usage
+            if reservation is not None:
+                self.budget.correct(reservation, usage_tokens(client.last_usage))
 
 
 def make_generate(client) -> BudgetedGenerate:

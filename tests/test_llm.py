@@ -1,5 +1,6 @@
 """LLM client and prompt tests. A fake local HTTP server stands in for the provider; keys are fake."""
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -212,12 +213,13 @@ def test_key_is_only_sent_to_non_local_hosts(monkeypatch, base_url, sent):
     assert calls == [{"Authorization": f"Bearer {KEY}"} if sent else {}]
 
 
-def test_client_retries_429_and_5xx_with_backoff_and_retry_after(server, remote, capsys):
+def test_client_retries_429_and_5xx_with_backoff_and_retry_after(server, remote, caplog):
     server.replies = [(429, "slow down", {"Retry-After": "7"}), (429, "slow down"), (503, "busy"), chat("ok")]
     c = client(server)
-    assert c.generate("s", "u") == "ok"
+    with caplog.at_level(logging.WARNING, logger="sciencefit.llm"):
+        assert c.generate("s", "u") == "ok"
     assert c.sleeps == [7.0, 2.0, 4.0] and len(server.seen) == 4
-    err = capsys.readouterr().err
+    err = caplog.text
     assert "HTTP 429" in err and KEY not in err and "Authorization" not in err
 
 

@@ -28,7 +28,7 @@ and keeps labels already read back. Every path under `evals/answer/` (the sealed
   of the chunks it cites, validator flags, "gold cited" (scorable), uncited chunks the model saw (paper, section,
   first 200 characters) and an empty `Label:` line. Write the label on that line.
 
-## Trace schema (`src/trace.py`, `schema_version` 1)
+## Trace schema (`src/trace.py`, `schema_version` 2)
 
 | Field | Meaning |
 |---|---|
@@ -37,11 +37,11 @@ and keeps labels already read back. Every path under `evals/answer/` (the sealed
 | `collection` | the collection the alias resolved to |
 | `knobs` | `MIN_RERANK_SCORE`, `MAX_CHUNKS_PER_PAPER`, `MIN_SEARCH_SCORE`, `MIN_FALLBACK_RERANK`, `SEARCH_MODE`, `TOP_K` |
 | `model`, `prompt_version`, `prompt_hash` | LLM model name; prompt; SHA-256 (16 hex) of the system prompt |
-| `chunks[]` | every reranker candidate in rank order: `paper_id`, `chunk_index`, `section`, `content_hash`, `dense` / `bm25` / `fused` (the current mode's search score, others null), `rerank` (0–1), `rerank_logit`, `sent_to_llm`, `cited` (paper-level), `text` (eval only) |
+| `chunks[]` | every reranker candidate in rank order: `paper_id`, `collection` (v2), `chunk_index`, `section`, `content_hash`, `dense` / `bm25` / `fused` (the current mode's search score, others null), `rerank` (0–1), `rerank_logit`, `sent_to_llm`, `cited` (paper-level), `text` (eval only) |
 | `refused`, `refusal_stage` | `off_topic`, `no_relevant` or null |
 | `answer`, `validator` | answer; `{cited, unverified, no_citations}` |
 | `tokens_in`, `tokens_out`, `cached` | this run's real call; null with `cached: true` when the answer came from the cache |
 | `latency_ms` | `search` (embed + Qdrant), `rerank`, `retrieve` (all retrieval), `generate`, `validate`, `total` |
 | `eval` (eval only) | `bucket`, `gold_ids`, `human_label`, `labeled_by`, `labeled_at` |
 
-Never stored: API keys, the LLM base URL, any host or IP. For API logging, leave `eval` and chunk `text` off.
+Never stored: API keys, the LLM base URL, any host or IP. v2 adds the chunk `collection` and the API's own trace (`AskTrace`, one `ask_trace` line per `/ask`, with chunk text): [configuration.md → Reading traces](configuration.md#reading-traces).

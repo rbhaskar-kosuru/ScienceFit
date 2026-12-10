@@ -34,7 +34,7 @@ class StubRAG:
     def __init__(self, reply=None, error=None):
         self.reply, self.error = reply, error
 
-    def ask(self, question, top_k):
+    def ask(self, question, top_k, record=None):
         if self.error:
             raise self.error
         return self.reply
@@ -74,7 +74,7 @@ def assert_safe(r, status, code, caplog_text):
     (KeyError("relevance"), 500, "internal_error"),
 ])
 def test_failures_get_a_fixed_safe_body_and_a_redacted_log_line(error, status, code, caplog):
-    with caplog.at_level(logging.ERROR, logger="uvicorn.error"):
+    with caplog.at_level(logging.ERROR, logger="sciencefit"):
         r = post(StubRAG(error=error))
     assert_safe(r, status, code, caplog.text)
     lines = [rec for rec in caplog.records if rec.levelno == logging.ERROR]
@@ -113,7 +113,7 @@ def test_401_and_422_are_unchanged(monkeypatch):
 def test_prompt_version_warning(monkeypatch, caplog, base_url, version, warns):
     monkeypatch.setattr(config, "LLM_BASE_URL", base_url)
     monkeypatch.setenv("LLM_PROMPT_VERSION", version)
-    with caplog.at_level(logging.WARNING, logger="uvicorn.error"):
+    with caplog.at_level(logging.WARNING, logger="sciencefit"):
         assert api.warn_prompt_version() is warns
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == (1 if warns else 0)

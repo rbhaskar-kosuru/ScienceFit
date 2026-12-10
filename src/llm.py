@@ -1,13 +1,14 @@
 """Generic LLM client: any OpenAI-compatible chat-completions API. Switching provider is a .env change only."""
 import re
-import sys
 import time
 from urllib.parse import urlsplit
 
 import requests
 
-from . import config
+from . import config, logs
 from .redact import redact
+
+log = logs.get("llm")
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}  # never sent the API key
 THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
@@ -80,8 +81,8 @@ class LLMClient:
             if not retryable or attempt == config.LLM_MAX_RETRIES \
                     or delay > config.LLM_MAX_RETRY_WAIT:
                 raise LLMError(f"LLM {self.model}: HTTP {r.status_code}{self._detail(r)}")
-            print(f"LLM HTTP {r.status_code}, retry {attempt + 1}/{config.LLM_MAX_RETRIES} in {delay:.1f}s",
-                  file=sys.stderr)
+            log.warning("LLM HTTP %s, retry %d/%d in %.1fs", r.status_code, attempt + 1, config.LLM_MAX_RETRIES,
+                        delay)
             self._sleep(delay)
 
     def _detail(self, r: requests.Response) -> str:

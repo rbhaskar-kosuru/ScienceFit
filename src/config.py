@@ -39,6 +39,11 @@ API_SHARED_SECRET = os.getenv("API_SHARED_SECRET") or ""
 CORS_ORIGINS = [o.strip() for o in (os.getenv("CORS_ORIGINS") or "").split(",") if o.strip()]
 # /docs, /redoc and /openapi.json: off unless API_DOCS=true (local only), so a forgotten host variable keeps them off.
 API_DOCS = (os.getenv("API_DOCS") or "").strip().lower() == "true"
+# API log level (src/logs.py): DEBUG, INFO (default), WARNING or ERROR. The ask_trace / startup_trace lines are
+# written whatever the level.
+LOG_LEVEL = (os.getenv("LOG_LEVEL") or "INFO").strip().upper()
+# Longest ask_trace line, in characters; longer → chunk texts are cut first (scores and IDs kept), "truncated": true.
+TRACE_MAX_CHARS = 60_000
 # Longest question /ask accepts; longer → 422 before any search or LLM call. The web page's input stops here too.
 MAX_QUESTION_CHARS = 1000
 # The API loads its models at startup; an /ask that arrives first waits this many seconds for them, then gets 503.

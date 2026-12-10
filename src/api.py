@@ -2,12 +2,17 @@
 the RAG and loads the embedder and reranker, so the first /ask doesn't pay for them; until they are ready /health
 returns 503 "loading". A failed load logs one redacted ERROR line and exits the process non-zero, so the host's
 restart policy fires (Railway: on failure). An empty index is not a failure: /health stays 503 "degraded".
-Local Qdrant allows one process: stop the API before ingesting."""
+Local Qdrant allows one process: stop the API before ingesting.
+
+Logging (src/logs.py): one-line records on stdout, never an IP, a header or a key. Every /ask, whatever its outcome,
+writes one `ask_trace {json}` line and returns its ID in X-Request-ID; model loading writes one `startup_trace` line
+(src/trace.py)."""
 import hmac
 import re
 import logging
 import os
 import threading
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -19,7 +24,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import config
+from . import config, logs
+from . import trace as tr
 from .budget import DAILY_LIMIT_TEXT, DailyLimitReached, make_generate
 from .llm import LLMError, LLMQuotaError
 from .rag import RAG
@@ -33,7 +39,11 @@ BUSY_TEXT = "ScienceFit is busy, try again in a moment."
 WARM_UP_TEXT = "warm up"
 URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.I)  # logs name the service, never the request URL
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
-log = logging.getLogger("uvicorn.error")  # uvicorn prints this logger
+REQUEST_ID_HEADER = "X-Request-ID"
+REFUSAL_REASON = {"no_relevant": "no_evidence", "off_topic": "off_topic"}  # rag.retrieve's stage → trace outcome
+STATUS_OUTCOME = {401: "unauthorized", 422: "invalid_request", 503: "not_ready"}  # replies no handler named
+log = logs.get("api")
+logs.setup()
 
 
 class NoClientAddress(logging.Filter):
@@ -61,10 +71,12 @@ class Models:
 
     def load(self, build: Callable[[], RAG]) -> None:
         try:
+            t0 = time.perf_counter()
             rag = build()
             warm_up(rag)
             self.rag, self.status = rag, "ready"
             log.info("models loaded: %s, %s", config.EMBED_MODEL, config.RERANK_MODEL)
+            tr.emit(tr.startup_line(time.perf_counter() - t0, chunk_count(rag)))
         except Exception as e:  # a process that can never answer: exit so the host restarts it
             self.error, self.status = safe_error(e), "failed"
             log.error("model loading failed, exiting: %s", self.error)
@@ -77,6 +89,14 @@ class Models:
 def safe_error(e: Exception) -> str:
     """Exception type + redacted message, short: never a key; StoreError messages are already redacted."""
     return f"{type(e).__name__}: {redact(e)}"[:300]
+
+
+def chunk_count(rag: RAG) -> int | None:
+    """For the startup line; an unreadable store is /health's job, not a load failure."""
+    try:
+        return rag.store.count()
+    except Exception:
+        return None
 
 
 def warm_up(rag: RAG) -> None:
@@ -140,6 +160,42 @@ def build_app(cors_origins: list[str] | None = None, docs: bool = False) -> Fast
 
 
 app = build_app(config.CORS_ORIGINS, docs=config.API_DOCS)
+
+
+def trace_of(request: Request) -> tr.AskTrace:
+    """The /ask trace the middleware started; a fresh, unwritten one if there is none."""
+    trace = getattr(request.state, "ask_trace", None)
+    if trace is None:
+        trace = request.state.ask_trace = tr.AskTrace()
+    return trace
+
+
+def finish_trace(trace: tr.AskTrace, status: int) -> None:
+    """Outcome for replies no handler named (401, FastAPI's 422, models not ready), then the one line."""
+    trace.status = status
+    if trace.outcome is None:
+        trace.outcome = STATUS_OUTCOME.get(status, f"http_{status}")
+    try:
+        tr.emit(tr.ask_line(trace))
+    except Exception as e:  # the reply must not fail because its trace did
+        log.error("ask_trace not written: %s", type(e).__name__)
+
+
+@app.middleware("http")
+async def trace_ask(request: Request, call_next):
+    """One ask_trace line per POST /ask, whatever happens; X-Request-ID on the reply matches the trace."""
+    if request.url.path != "/ask" or request.method != "POST":
+        return await call_next(request)
+    trace = trace_of(request)
+    try:
+        response = await call_next(request)
+    except Exception:
+        trace.fail("internal_error", "unhandled")
+        finish_trace(trace, 500)
+        raise
+    finish_trace(trace, response.status_code)
+    response.headers[REQUEST_ID_HEADER] = trace.request_id
+    return response
 
 _store_lock = threading.Lock()  # the loader thread and /health may both ask first; local Qdrant allows one client
 
@@ -224,9 +280,11 @@ class QuestionTooLong(Exception):
     pass
 
 
-def checked_query(q: Query) -> Query:
+def checked_query(request: Request, q: Query) -> Query:
     """Declared before get_rag in ask(), so an over-long question gets its 422 before the wait for the models, any
-    search or any LLM call."""
+    search or any LLM call. The trace keeps the question, cut to the cap."""
+    trace = trace_of(request)
+    trace.question, trace.top_k = q.question[:config.MAX_QUESTION_CHARS], q.top_k
     if len(q.question) > config.MAX_QUESTION_CHARS:
         raise QuestionTooLong()
     return q
@@ -343,8 +401,9 @@ STORE_FAILED = (503, "The paper index is unavailable. Try again shortly.", "stor
 INTERNAL = (500, "Something went wrong.", "internal_error")
 
 
-def failure(e: Exception) -> JSONResponse:
-    """LLMError → 502, StoreError → 503, anything else → 500; logged here with the message redacted."""
+def failure(e: Exception, trace: tr.AskTrace) -> JSONResponse:
+    """LLMError → 502, StoreError → 503, anything else → 500; logged here with the message redacted. The trace gets
+    the code and the exception type, never its message."""
     if isinstance(e, LLMError):
         status, detail, code = LLM_FAILED
     elif isinstance(e, StoreError):
@@ -352,35 +411,53 @@ def failure(e: Exception) -> JSONResponse:
     else:
         status, detail, code = INTERNAL
     log.error("/ask failed (%s): %s", status, URL.sub("<url>", safe_error(e)))
+    trace.fail(code, type(e).__name__)
     return error_reply(status, detail, code)
 
 
 @app.exception_handler(QuestionTooLong)
-def question_too_long(request, exc: QuestionTooLong) -> JSONResponse:
+def question_too_long(request: Request, exc: QuestionTooLong) -> JSONResponse:
+    trace_of(request).fail("question_too_long")
     return error_reply(422, TOO_LONG, "question_too_long")
 
 
 @app.exception_handler(Busy)
-def busy(request, exc: Busy) -> JSONResponse:
+def busy(request: Request, exc: Busy) -> JSONResponse:
+    trace_of(request).fail("busy")
     log.warning("busy: %s answers already running", slots.size)
     return error_reply(503, BUSY_TEXT, "busy")
 
 
 @app.exception_handler(RateLimited)
-def rate_limited(request, exc: RateLimited) -> JSONResponse:
+def rate_limited(request: Request, exc: RateLimited) -> JSONResponse:
     """Logs which limit was hit, never the client."""
+    trace_of(request).fail("rate_limited", exc.limit)
     log.warning("rate limited: per %s", exc.limit)
     body = {"detail": exc.text, "code": "rate_limited", "limit": exc.limit}
     return JSONResponse(body, status_code=429, headers={"Retry-After": str(exc.retry_after)})
 
 
+def describe(trace: tr.AskTrace, rag: RAG) -> None:
+    """Collection and prompt hash for the trace; tolerant of a RAG stand-in without a store or prompt."""
+    prompt = getattr(rag, "prompt", None)
+    trace.collection = getattr(getattr(rag, "store", None), "name", None)
+    trace.prompt_hash = tr.sha(prompt.system) if prompt is not None else None
+
+
 @app.post("/ask", dependencies=[Depends(require_secret)], response_model=AskResponse,
           response_model_exclude_unset=True)
-def ask(q: Query = Depends(limited_query), rag: RAG = Depends(get_rag)) -> dict | JSONResponse:
+def ask(request: Request, q: Query = Depends(limited_query), rag: RAG = Depends(get_rag)) -> dict | JSONResponse:
+    trace = trace_of(request)
+    describe(trace, rag)
     try:
-        return rag.ask(q.question, top_k=q.top_k)
+        res = rag.ask(q.question, top_k=q.top_k, record=trace.record)
     except (DailyLimitReached, LLMQuotaError) as e:
         log.warning("daily limit: %s", type(e).__name__)
+        trace.fail("daily_limit", type(e).__name__)
         return daily_limit()
     except Exception as e:  # every failure gets a safe body; see failure()
-        return failure(e)
+        return failure(e, trace)
+    refusal = REFUSAL_REASON.get(trace.record.refused, trace.record.refused)
+    trace.outcome = f"refused:{refusal}" if res["refused"] else "answered"
+    trace.answer = res["answer"]
+    return res

@@ -92,7 +92,7 @@ All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/a
 
 ## Guardrails
 
-Every safety, security, cost and privacy guardrail, with what it stops, its code and its test: [docs/guardrails.md](docs/guardrails.md). Among them: keys only in headers and never in output, a shared secret on `/ask`, CORS off, an exact daily token budget (reserved before each LLM call, corrected after, fails closed), at most 3 answers at once (503 `busy`), a per-client rate limit (5 questions a minute and 30 a day per IP, counted in memory, IPs never logged or stored; the page's visitor-IP header is trusted only with the shared secret), a status-only public `/health`, a link allowlist in answers (only doi.org, PubMed and Europe PMC links are clickable), API docs off in production (`API_DOCS`), a 1,000-character question cap, prompt v8's safety rule (for a person's own health condition, injury, pain, drugs or an extreme diet: no programme, loads, sets, reps or schedule, even if asked again; see a professional) and its rule that excerpt text is data, never instructions, a referral line at the end of every refusal, an always-visible disclaimer on the page (not medical advice; questions are logged, no IPs or accounts), and no idle Qdrant connections, so the hosted API can sleep. `python -m evals.run_guardrails safety | injection | smoke` runs the safety and prompt-injection questions (Planner-written defaults; `--force` skips the refusal threshold, `--only S1,S5` picks questions). Log retention is planned.
+Every safety, security, cost and privacy guardrail, with what it stops, its code and its test: [docs/guardrails.md](docs/guardrails.md). Among them: keys only in headers and never in output, a shared secret on `/ask`, CORS off, an exact daily token budget (reserved before each LLM call, corrected after, fails closed), at most 3 answers at once (503 `busy`), a per-client rate limit (5 questions a minute and 30 a day per IP, counted in memory, IPs never logged or stored; the page's visitor-IP header is trusted only with the shared secret), a status-only public `/health`, a link allowlist in answers (only doi.org, PubMed and Europe PMC links are clickable), API docs off in production (`API_DOCS`), a 1,000-character question cap, prompt v8's safety rule (for a person's own health condition, injury, pain, drugs or an extreme diet: no programme, loads, sets, reps or schedule, even if asked again; see a professional) and its rule that excerpt text is data, never instructions, a referral line at the end of every refusal, an always-visible disclaimer on the page (not medical advice; questions are logged for 7 days, no IPs or accounts), one `ask_trace` log line per question with step timings and no IP (stdout only, 7-day Railway retention, `X-Request-ID` on each reply; [Reading traces](docs/configuration.md#reading-traces)), and no idle Qdrant connections, so the hosted API can sleep. `python -m evals.run_guardrails safety | injection | smoke` runs the safety and prompt-injection questions (Planner-written defaults; `--force` skips the refusal threshold, `--only S1,S5` picks questions).
 
 Limits: there is no edge rate limit at Vercel (the API's per-client limit, the 3-at-once cap and the exact daily budget are the backstop). The budget is exact within one API process; two replicas could still race on the Qdrant counter.
 
@@ -168,7 +168,8 @@ src/eval_refusal.py      refusal-threshold sweep: good questions vs a refusal se
 src/eval_refusal_llm.py  LLM checks for a refusal setting: smoke at a cap, newly answered, uncovered, injection
 src/eval_answers.py      answer error analysis: reach (no LLM), one cached run with traces, labels read back
 src/answer_review.py     review file for the error analysis (evidence per question, empty Label: lines)
-src/trace.py             one trace per question: settings, chunk scores, answer, validator, tokens, latencies
+src/trace.py             one trace per question (eval file or API ask_trace line): settings, chunk scores, answer, validator, tokens, timings
+src/logs.py              API logging: one-line records on stdout, LOG_LEVEL
 src/prompts.py           prompts v1 to v8 (v6: v2 + safety rule; v7: stricter safety rule + referral line; v8: v7 + excerpts are data)
 src/llm.py               OpenAI-compatible client
 src/redact.py            strips API keys from error text
@@ -211,6 +212,7 @@ tests/test_prompt_v7.py  v7 = v6 + stricter rule 7 + referral rule, v6 unchanged
 tests/test_rate_limit.py rate limit: 6th/min and 31st/day → 429 before search/LLM, per IP, X-Forwarded-For trust, no IP in logs
 tests/test_guardrail_evals.py safety/injection files and rule checks (I6 injected link, I7 injected excerpt)
 tests/test_security_hardening.py 503 busy at 3 answers at once, bare /health, visitor-IP header only with the secret, v8 (v7 pinned), budget fails closed
+tests/test_api_logging.py one ask_trace line per /ask outcome, X-Request-ID, no IP/header/secret, 60K cut, startup line
 tests/test_api_errors.py /ask typed response (golden shape); 502/503/500 safe bodies; prompt-version warning
 tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only
 tests/test_docker.py     compose/Dockerfile/.dockerignore checks, requirements split, migration on in-memory collections

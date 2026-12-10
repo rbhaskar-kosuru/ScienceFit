@@ -92,7 +92,7 @@ SECRET = "test-shared-secret-789"
 
 
 class FakeRAG:
-    def ask(self, question, top_k):
+    def ask(self, question, top_k, record=None):
         return {"answer": f"echo {question}", "refused": False, "sources": [], "unverified_citations": [],
                 "no_citations": False}
 
@@ -236,7 +236,7 @@ def test_a_failed_load_logs_one_redacted_error_line_and_exits_non_zero(monkeypat
         raise RuntimeError("model file missing; auth gsk_test_fake_key_12345678 at https://u:pw@host.example")
     exits = []
     state = api.Models(exit=exits.append)
-    with caplog.at_level(logging.ERROR, logger="uvicorn.error"):
+    with caplog.at_level(logging.ERROR, logger="sciencefit"):
         state.load(broken)
     assert exits == [1]
     assert (state.status, state.rag, state.done.is_set()) == ("failed", None, True)
