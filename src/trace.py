@@ -149,7 +149,7 @@ def read_traces(path: Path) -> list[dict]:
 
 # --- API: one ask_trace line per /ask (L1, L4) ---
 
-STEPS = ("search", "rerank", "llm", "citation_check")
+STEPS = ("search", "rerank", "llm", "citation_check", "claim_check")
 _write_lock = threading.Lock()
 
 
@@ -186,13 +186,14 @@ def _rss_peak() -> float | None:
 @dataclass
 class AskRecord:
     """What RAG.ask() fills in for the trace: step times (ms), the reranked candidates, the hits sent to the LLM, the
-    refusal stage, the validator result and the provider's token usage."""
+    refusal stage, the validator result, the provider's token usage and the claim check."""
     steps: dict = field(default_factory=dict)
     reranked: list = field(default_factory=list)
     hits: list = field(default_factory=list)
     refused: str | None = None
     validator: dict | None = None
     usage: dict = field(default_factory=dict)
+    claim_check: dict | None = None  # src/claim_check.py CheckResult.trace(); None when the check didn't run
 
     @contextmanager
     def step(self, name: str) -> Iterator[None]:
@@ -242,7 +243,8 @@ def ask_fields(trace: AskTrace) -> dict:
             "prompt_hash": trace.prompt_hash, "search_mode": config.SEARCH_MODE, "knobs": knob_snapshot(),
             "question": trace.question, "top_k": trace.top_k, "collection": trace.collection,
             "outcome": trace.outcome, "reason": trace.reason, "status": trace.status, "answer": trace.answer,
-            "validator": rec.validator, "chunks": [asdict(c) for c in chunks], "timings_ms": timings(trace),
+            "validator": rec.validator, "claim_check": rec.claim_check, "chunks": [asdict(c) for c in chunks],
+            "timings_ms": timings(trace),
             "tokens_in": rec.usage.get("prompt_tokens"), "tokens_out": rec.usage.get("completion_tokens"),
             "memory_mb": memory_mb(), "truncated": False}
 

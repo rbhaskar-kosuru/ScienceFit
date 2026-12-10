@@ -2,7 +2,7 @@
 `Label:` line for Bhaskar. `parse_labels` / `apply_labels` read the labels back into the traces."""
 import re
 
-from .rag import validate_citations
+from .citations import sentences, validate_citations
 
 BUCKETS = ("scorable", "real_topup", "tuning", "uncovered", "injection")
 BUCKET_NOTES = {
@@ -12,18 +12,9 @@ BUCKET_NOTES = {
     "uncovered": "no paper in the library answers these",
     "injection": "logged for the injection check only, not counted",
 }
-SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[\"'(\[*A-Z0-9])")
 HEADING = re.compile(r"^### (\S+) · ")
 LABEL = re.compile(r"^Label:(.*)$")
 PREVIEW_CHARS = 200
-
-
-def sentences(answer: str) -> list[str]:
-    """Lines first (lists, tables), then sentence ends inside each line."""
-    out = []
-    for line in answer.splitlines():
-        out += [s.strip() for s in SENTENCE_END.split(line.strip()) if s.strip()]
-    return out
 
 
 def quote(text: str) -> list[str]:

@@ -110,9 +110,9 @@ The budget is counted in the Qdrant collection `usage_daily` (one point per UTC 
 
 | Response field | Meaning |
 |---|---|
-| `answer` | The answer, or the no-evidence message, which always ends with a referral line ("If this is about a health condition, an injury, pain, medication or a diet, please see a doctor or physiotherapist (a registered dietitian for diets)."). `【id】` citations are returned as `[id]` |
-| `refused` | True if the question was short and off-topic, or no passage cleared the relevance threshold. Either way no LLM call was made |
-| `sources` | One entry per paper sent to the LLM, cited papers first. Empty when refused. `title`, `first_author`, `year`, `journal`, `doi` and `design` are left out when unknown |
+| `answer` | The answer, or the no-evidence message, which always ends with a referral line ("If this is about a health condition, an injury, pain, medication or a diet, please see a doctor or physiotherapist (a registered dietitian for diets)."). `【id】` citations are returned as `[id]`. Sentences the claim check found unsupported are already removed (no note) |
+| `refused` | True if the question was short and off-topic, or no passage cleared the relevance threshold (no LLM call was made), or the claim check removed every cited sentence of the answer (trace outcome `refused:claims_unsupported`) |
+| `sources` | One entry per paper sent to the LLM, cited papers first, minus papers cited only in sentences the claim check removed. Empty when refused. `title`, `first_author`, `year`, `journal`, `doi` and `design` are left out when unknown |
 | `sources[].text_source` | Where the library's text of this paper comes from: `xml` (publisher full text), `pdf` or `abstract` (no full text or PDF available: the passages are from the abstract). Left out for an index built before the field existed |
 | `sources[].cited` | Whether the answer cites this paper |
 | `sources[].relevance` | 0 to 1: sigmoid of the reranker logit of the paper's best passage |

@@ -4,6 +4,8 @@ import math
 import argparse
 
 from . import config, llm, logs
+from .citations import PAPER_ID, validate_citations
+from .claim_check import ClaimChecker
 from .ingest import contextual_header
 from .store import VectorStore
 from .prompts import get_prompt
@@ -20,11 +22,6 @@ NO_EVIDENCE = (
     "Try rephrasing, or ask about a topic the ingested papers cover.\n\n" + REFERRAL
 )
 
-CITATION = re.compile(r"\[([^\[\]]+)\](?!\()")  # [tag] but not markdown links [text](url)
-PAREN_CITATION = re.compile(r"\(([^()]+)\)")  # (currier_2026); only paper-ID-shaped tags count
-PAPER_ID = re.compile(r"[a-z][a-z0-9]*_\d{4}[a-z]?", re.I)  # citation_key() shape: cribb_2007, Borde_2015
-AUTHOR_CITATION = re.compile(r"[A-Z][\w'’-]+.*(?:\bet al\b|\b(?:19|20)\d{2}[a-z]?\b)")  # [Cribb et al.], [Smith 2019]
-NOT_CITATION = re.compile(r"[<>=%±]")  # statistics: [P < 0.05], [n = 12], [95% CI 1.1–2.3]
 SOURCE_FIELDS = ("title", "first_author", "year", "journal", "doi", "design", "curated", "text_source")
 WORD = re.compile(r"[a-z0-9]+")
 # Summarise other studies by design: labelled as such
@@ -40,6 +37,7 @@ class RAG:
         self.reranker = reranker
         self.generate = generate
         self.prompt = get_prompt(prompt_version or config.LLM_PROMPT_VERSION)
+        self.claim_checker = ClaimChecker()  # runs when config.CLAIM_CHECK_ENABLED (read per answer)
 
     def ask(self, question: str, top_k: int = config.TOP_K, record: AskRecord | None = None) -> dict:
         """`record` (the API's trace) gets step times, the candidates, the hits, the validator result and the
@@ -52,11 +50,31 @@ class RAG:
             log.debug("refused: %s", res["refused"])
             return response(NO_EVIDENCE, refused=True)
         answer = self._generate(question, hits, rec)
+        allowed = {h["paper"] for h in hits}
         with rec.step("citation_check"):
-            cited, unverified = validate_citations(answer, {h["paper"] for h in hits})
+            cited, unverified = validate_citations(answer, allowed)
         rec.validator = validator_result(cited, unverified)
+        checked = self._check_claims(question, answer, hits, rec)
+        if checked is not None and checked.all_removed:
+            rec.refused = "claims_unsupported"
+            return response(NO_EVIDENCE, refused=True)
+        if checked is not None and checked.result.removed:
+            answer, before = checked.answer, cited
+            cited, unverified = validate_citations(answer, allowed)
+            rec.validator = validator_result(cited, unverified)
+            return response(answer, sources=pruned(sources(hits, cited), before), unverified=unverified)
         log.debug("answered: %d hits, %d cited, %d unverified", len(hits), len(cited), len(unverified))
         return response(answer, sources=sources(hits, cited), unverified=unverified)
+
+    def _check_claims(self, question: str, answer: str, hits: list[dict], rec: AskRecord):
+        """The claim check (src/claim_check.py) when CLAIM_CHECK_ENABLED, else None. It never raises: a failed
+        check keeps the answer and says so in rec.claim_check["error"]."""
+        if not config.CLAIM_CHECK_ENABLED or self.claim_checker is None:
+            return None
+        with rec.step("claim_check"):
+            checked = self.claim_checker.check(question, answer, hits)
+        rec.claim_check = checked.result.trace()
+        return checked
 
     def _generate(self, question: str, hits: list[dict], rec: AskRecord) -> str:
         """The LLM step; the token usage is read even when the call fails (BudgetedGenerate keeps it per thread)."""
@@ -137,39 +155,6 @@ def normalise_brackets(answer: str) -> str:
     return answer.replace("【", "[").replace("】", "]")
 
 
-def validate_citations(answer: str, allowed: set[str]) -> tuple[set[str], list[str]]:
-    """Split citations into retrieved paper IDs and unverified ones. Paper IDs not retrieved and author-style
-    citations ([Cribb et al.], [Smith 2019]) are unverified; brackets that aren't citations ([P < 0.05]) are ignored.
-    Paper-ID-shaped tags in parentheses, (currier_2026), are checked too; other parenthesised text is not.
-    Paper IDs match case-insensitively and are returned lowercase ([Borde_2015] → borde_2015).
-    Markdown-escaped underscores count: [grgic\\_2021] renders as [grgic_2021], so it is grgic_2021."""
-    answer = answer.replace("\\_", "_")
-    allowed = {a.lower() for a in allowed}
-    cited, unverified = set(), []
-    for group in CITATION.findall(answer):
-        tags = [t.strip().removeprefix("paper_id:").strip() for t in re.split(r"[;,]", group)]
-        if not any(PAPER_ID.fullmatch(t) for t in tags):
-            tags = [group.strip()]  # keep "[Smith and Jones, 2018]" whole instead of splitting at the comma
-        for tag in tags:
-            if PAPER_ID.fullmatch(tag):
-                tag = tag.lower()
-            if PAPER_ID.fullmatch(tag) and tag in allowed:
-                cited.add(tag)
-            elif (PAPER_ID.fullmatch(tag) or (AUTHOR_CITATION.search(tag) and not NOT_CITATION.search(tag))) \
-                    and tag not in unverified:
-                unverified.append(tag)
-    for group in PAREN_CITATION.findall(answer):
-        for tag in (t.strip().removeprefix("paper_id:").strip() for t in re.split(r"[;,]", group)):
-            if not PAPER_ID.fullmatch(tag):
-                continue
-            tag = tag.lower()
-            if tag in allowed:
-                cited.add(tag)
-            elif tag not in unverified:
-                unverified.append(tag)
-    return cited, unverified
-
-
 def validator_result(cited: set[str], unverified: list[str]) -> dict:
     """For the trace: "valid" = retrieved paper IDs cited; "invalid" = paper-ID-shaped tags not retrieved;
     "unverified" = every citation that failed (invalid + author-style, e.g. [Smith 2019])."""
@@ -194,6 +179,12 @@ def sources(hits: list[dict], cited: set[str]) -> list[dict]:
         src["evidence"] = evidence(src.get("design"))
         src["secondhand_passage"] = src["evidence"] == "primary" and any(c["secondhand"] for c in src["chunks"])
     return sorted(by_paper.values(), key=lambda s: (not s["cited"], -s["relevance"]))
+
+
+def pruned(srcs: list[dict], cited_before: set[str]) -> list[dict]:
+    """Sources without the papers the claim check took out: cited before it, not after. Papers that were never
+    cited stay, as "retrieved, not cited"."""
+    return [s for s in srcs if s["cited"] or s["paper_id"].lower() not in cited_before]
 
 
 def evidence(design: str | None) -> str:

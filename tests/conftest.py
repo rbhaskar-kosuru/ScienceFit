@@ -10,7 +10,8 @@ BLANKED = ("LLM_BASE_URL", "LLM_MODEL", "LLM_PROMPT_VERSION", "LLM_API_KEY", "LL
            "API_SHARED_SECRET", "CORS_ORIGINS", "LLM_TIMEOUT", "LLM_MAX_RETRIES", "LLM_MAX_RETRY_WAIT",
            "LLM_MAX_TOKENS", "LLM_DAILY_TOKEN_BUDGET", "PORT", "DESIGN_LLM_TIEBREAK", "API_DOCS",
            "RATE_LIMIT_PER_MINUTE", "RATE_LIMIT_PER_DAY", "TRUST_FORWARDED_FOR", "RAILWAY_ENVIRONMENT_NAME",
-           "LOG_LEVEL", "RAILWAY_GIT_COMMIT_SHA")
+           "LOG_LEVEL", "RAILWAY_GIT_COMMIT_SHA", "CLAIM_CHECK_ENABLED", "CLAIM_CHECK_MODEL", "CLAIM_CHECK_BASE_URL",
+           "CLAIM_CHECK_TIMEOUT")
 for name in BLANKED:
     os.environ[name] = ""
 
@@ -54,6 +55,14 @@ def no_real_models_at_api_startup(monkeypatch):
     def real_models():
         raise AssertionError("tests must not load real models: monkeypatch src.api.build_rag")
     monkeypatch.setattr(api, "build_rag", real_models)
+
+
+@pytest.fixture(autouse=True)
+def no_claim_check(monkeypatch):
+    """The claim check is on by default and would call a real checker model: off here; tests/test_claim_check.py
+    turns it on with a fake checker."""
+    from src import config
+    monkeypatch.setattr(config, "CLAIM_CHECK_ENABLED", False)
 
 
 @pytest.fixture(autouse=True)

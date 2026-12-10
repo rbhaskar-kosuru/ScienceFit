@@ -35,6 +35,10 @@ class LLMClient:
         self._api_key = config.LLM_API_KEY if api_key is None else api_key
         self._sleep = sleep
         self.last_usage: dict = {}  # token counts of the last answer, if the provider reports them
+        self.last_limits: dict = {}  # the provider's x-ratelimit-* headers of the last reply (counts, no secrets)
+        # None = read from config at call time; the claim checker sets its own (short timeout, no retries)
+        self.timeout: float | None = None
+        self.max_retries: int | None = None
 
     def generate(self, system: str, prompt: str) -> str:
         self.last_usage = {}  # a failed call leaves no stale count behind
@@ -63,12 +67,14 @@ class LLMClient:
     def _post(self, payload: dict) -> dict:
         send_key = self._api_key and urlsplit(self.url).hostname not in LOCAL_HOSTS
         headers = {"Authorization": f"Bearer {self._api_key}"} if send_key else {}
-        for attempt in range(config.LLM_MAX_RETRIES + 1):
+        retries = config.LLM_MAX_RETRIES if self.max_retries is None else self.max_retries
+        timeout = config.LLM_TIMEOUT if self.timeout is None else self.timeout
+        for attempt in range(retries + 1):
             try:
-                r = requests.post(self.url, json=payload, headers=headers, timeout=config.LLM_TIMEOUT,
-                                  allow_redirects=False)
+                r = requests.post(self.url, json=payload, headers=headers, timeout=timeout, allow_redirects=False)
             except (requests.RequestException, ValueError) as e:  # only the type: the exception holds the request
                 raise LLMError(f"LLM {self.model}: request failed ({type(e).__name__})") from None
+            self.last_limits = rate_limits(r)
             if r.status_code == 200:
                 try:
                     return r.json()
@@ -78,11 +84,9 @@ class LLMClient:
             if r.status_code == 429 and delay > config.LLM_MAX_RETRY_WAIT:
                 raise LLMQuotaError(f"LLM {self.model}: HTTP 429, daily quota (retry after {delay:.0f}s)")
             retryable = r.status_code == 429 or r.status_code >= 500
-            if not retryable or attempt == config.LLM_MAX_RETRIES \
-                    or delay > config.LLM_MAX_RETRY_WAIT:
+            if not retryable or attempt == retries or delay > config.LLM_MAX_RETRY_WAIT:
                 raise LLMError(f"LLM {self.model}: HTTP {r.status_code}{self._detail(r)}")
-            log.warning("LLM HTTP %s, retry %d/%d in %.1fs", r.status_code, attempt + 1, config.LLM_MAX_RETRIES,
-                        delay)
+            log.warning("LLM HTTP %s, retry %d/%d in %.1fs", r.status_code, attempt + 1, retries, delay)
             self._sleep(delay)
 
     def _detail(self, r: requests.Response) -> str:
@@ -91,6 +95,12 @@ class LLMClient:
             return " (check LLM_API_KEY)"
         text = redact(r.text, self._api_key)
         return f": {text[:300]}" if text else ""
+
+
+def rate_limits(r: requests.Response) -> dict:
+    """x-ratelimit-* headers (Groq: requests per day, tokens per minute, remaining, reset): counts only."""
+    headers = getattr(r, "headers", None) or {}
+    return {k.lower(): v for k, v in headers.items() if k.lower().startswith("x-ratelimit-")}
 
 
 def retry_delay(r: requests.Response, attempt: int) -> float:
