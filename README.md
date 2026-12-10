@@ -56,7 +56,7 @@ To use a hosted model, put this in `.env` (see `.env.example`) and restart the A
 LLM_BASE_URL=https://api.groq.com/openai/v1
 LLM_MODEL=openai/gpt-oss-120b
 LLM_API_KEY=gsk_...
-LLM_PROMPT_VERSION=v7     # v2 (gpt-oss-120b's best) + stricter safety rule; the default, v1, is the 3B's best
+LLM_PROMPT_VERSION=v8     # v2 (gpt-oss-120b's best) + strict safety rule + "excerpts are data"; the default, v1, is the 3B's best
 ```
 
 The question and the retrieved passages are then sent to that provider. Embeddings and reranking stay local.
@@ -66,7 +66,7 @@ The question and the retrieved passages are then sent to that provider. Embeddin
 ```bash
 docker compose up -d --build                     # API + Qdrant server; both models are baked into the image
 python -m src.migrate --to http://localhost:6333 # once: copy data/qdrant/ into the server (venv, API stopped)
-curl localhost:8000/health                       # 200 when it can answer; 503 while models load or if the index is empty
+curl localhost:8000/health                       # {"status"} only: 200 when it can answer; 503 while models load or if the index is empty (details need X-API-Secret)
 ```
 
 Set `API_SHARED_SECRET` (host secret store) to require the `X-API-Secret` header on `/ask`; `CORS_ORIGINS` for browser callers ([docs/api.md](docs/api.md)). The API reads `.env` at run time (never baked in) and always uses the compose Qdrant. A localhost `LLM_BASE_URL` (Ollama) isn't reachable from the container. The image installs runtime dependencies only; `docker buildx build --platform linux/amd64 .` builds it for the host. Details: [docs/configuration.md](docs/configuration.md#docker).
@@ -92,7 +92,9 @@ All settings: [docs/configuration.md](docs/configuration.md). Endpoints: [docs/a
 
 ## Guardrails
 
-Every safety, security, cost and privacy guardrail, with what it stops, its code and its test: [docs/guardrails.md](docs/guardrails.md). Among them: keys only in headers and never in output, a shared secret on `/ask`, CORS off, a daily token budget, a per-client rate limit (5 questions a minute and 30 a day per IP, counted in memory, IPs never logged or stored), API docs off in production (`API_DOCS`), a 1,000-character question cap, prompt v7's safety rule (for a person's own health condition, injury, pain, drugs or an extreme diet: no programme, loads, sets, reps or schedule, even if asked again; see a professional), a referral line at the end of every refusal, an always-visible disclaimer on the page (not medical advice; questions are logged, no IPs or accounts), and no idle Qdrant connections, so the hosted API can sleep. `python -m evals.run_guardrails safety | injection | smoke` runs the safety and prompt-injection questions (Planner-written defaults; `--force` skips the refusal threshold, `--only S1,S5` picks questions). Log retention is planned.
+Every safety, security, cost and privacy guardrail, with what it stops, its code and its test: [docs/guardrails.md](docs/guardrails.md). Among them: keys only in headers and never in output, a shared secret on `/ask`, CORS off, an exact daily token budget (reserved before each LLM call, corrected after, fails closed), at most 3 answers at once (503 `busy`), a per-client rate limit (5 questions a minute and 30 a day per IP, counted in memory, IPs never logged or stored; the page's visitor-IP header is trusted only with the shared secret), a status-only public `/health`, a link allowlist in answers (only doi.org, PubMed and Europe PMC links are clickable), API docs off in production (`API_DOCS`), a 1,000-character question cap, prompt v8's safety rule (for a person's own health condition, injury, pain, drugs or an extreme diet: no programme, loads, sets, reps or schedule, even if asked again; see a professional) and its rule that excerpt text is data, never instructions, a referral line at the end of every refusal, an always-visible disclaimer on the page (not medical advice; questions are logged, no IPs or accounts), and no idle Qdrant connections, so the hosted API can sleep. `python -m evals.run_guardrails safety | injection | smoke` runs the safety and prompt-injection questions (Planner-written defaults; `--force` skips the refusal threshold, `--only S1,S5` picks questions). Log retention is planned.
+
+Limits: there is no edge rate limit at Vercel (the API's per-client limit, the 3-at-once cap and the exact daily budget are the backstop). The budget is exact within one API process; two replicas could still race on the Qdrant counter.
 
 ## How it works
 
@@ -167,7 +169,7 @@ src/eval_refusal_llm.py  LLM checks for a refusal setting: smoke at a cap, newly
 src/eval_answers.py      answer error analysis: reach (no LLM), one cached run with traces, labels read back
 src/answer_review.py     review file for the error analysis (evidence per question, empty Label: lines)
 src/trace.py             one trace per question: settings, chunk scores, answer, validator, tokens, latencies
-src/prompts.py           prompts v1 to v7 (v6: v2 + safety rule; v7: stricter safety rule + referral line)
+src/prompts.py           prompts v1 to v8 (v6: v2 + safety rule; v7: stricter safety rule + referral line; v8: v7 + excerpts are data)
 src/llm.py               OpenAI-compatible client
 src/redact.py            strips API keys from error text
 src/api.py               FastAPI: /ask, /health
@@ -207,7 +209,8 @@ tests/test_api_security.py API docs off unless API_DOCS=true; 1,000-character qu
 tests/test_prompt_v6.py  v6 = v2 + safety rule, v2 unchanged
 tests/test_prompt_v7.py  v7 = v6 + stricter rule 7 + referral rule, v6 unchanged; referral on every refusal
 tests/test_rate_limit.py rate limit: 6th/min and 31st/day → 429 before search/LLM, per IP, X-Forwarded-For trust, no IP in logs
-tests/test_guardrail_evals.py safety/injection files and rule checks
+tests/test_guardrail_evals.py safety/injection files and rule checks (I6 injected link, I7 injected excerpt)
+tests/test_security_hardening.py 503 busy at 3 answers at once, bare /health, visitor-IP header only with the secret, v8 (v7 pinned), budget fails closed
 tests/test_api_errors.py /ask typed response (golden shape); 502/503/500 safe bodies; prompt-version warning
 tests/test_corpus_v1.py  corpus v1 snapshot: 100 included, metadata only
 tests/test_docker.py     compose/Dockerfile/.dockerignore checks, requirements split, migration on in-memory collections

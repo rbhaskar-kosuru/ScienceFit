@@ -48,31 +48,54 @@ def test_the_counter_collection_is_created_on_first_use_with_one_point_per_day()
     b = make_budget()
     assert not b.client.collection_exists(config.USAGE_COLLECTION)
     assert b.used() == 0 and b.client.collection_exists(config.USAGE_COLLECTION)
-    b.add(30)
-    b.add(12)
+    b.reserve(30)
+    b.reserve(12)
     point = b.client.retrieve(config.USAGE_COLLECTION, [20261206], with_payload=True)[0]
     assert point.payload == {"day": "2026-12-06", "tokens": 42}
 
 
-def test_under_the_budget_allows_and_at_or_over_it_refuses():
+def test_a_reservation_that_fits_is_counted_and_one_that_does_not_is_refused_uncounted():
     b = make_budget(limit=100)
-    b.add(99)
-    assert b.allows()
-    b.add(1)
-    assert not b.allows()
-    b.add(500)
-    assert not b.allows()
+    b.reserve(99)
+    with pytest.raises(DailyLimitReached):
+        b.reserve(2)
+    assert b.used() == 99
+    b.reserve(1)  # exactly at the limit fits
+    with pytest.raises(DailyLimitReached):
+        b.reserve(1)
+    assert b.used() == 100
+
+
+def test_correct_replaces_the_reservation_with_real_usage_and_0_releases_it():
+    b = make_budget(limit=1000)
+    r1, r2 = b.reserve(400), b.reserve(300)
+    b.correct(r1, 120)
+    assert b.used() == 420
+    b.correct(r2, 0)
+    assert b.used() == 120
+
+
+def test_a_correction_lands_on_the_day_it_was_reserved():
+    day = Day("2026-12-06")
+    b = make_budget(limit=1000, today=day)
+    r = b.reserve(500)
+    day.day = "2026-12-07"
+    b.correct(r, 50)
+    assert b.used() == 0
+    point = b.client.retrieve(config.USAGE_COLLECTION, [20261206], with_payload=True)[0]
+    assert point.payload["tokens"] == 50
 
 
 def test_a_new_utc_day_starts_from_zero_and_keeps_the_old_day():
     day = Day("2026-12-06")
     b = make_budget(limit=100, today=day)
-    b.add(150)
-    assert not b.allows()
+    b.reserve(100)
+    with pytest.raises(DailyLimitReached):
+        b.reserve(1)
     day.day = "2026-12-07"
-    assert b.allows() and b.used() == 0
-    assert b.client.count(config.USAGE_COLLECTION).count == 1  # a new day's point is written on its first add
-    b.add(5)
+    assert b.used() == 0
+    assert b.client.count(config.USAGE_COLLECTION).count == 1  # a new day's point is written on its first reserve
+    b.reserve(5)
     assert b.client.count(config.USAGE_COLLECTION).count == 2
 
 
@@ -88,9 +111,16 @@ def test_usage_tokens_counts_input_plus_output(usage, tokens):
     assert budget.usage_tokens(usage) == tokens
 
 
-def test_concurrent_adds_lose_nothing_under_the_lock():
+@pytest.mark.parametrize("cap, output", [(800, 800), (None, budget.DEFAULT_OUTPUT_RESERVE)])
+def test_the_estimate_is_the_prompt_at_3_characters_per_token_plus_the_output_cap(monkeypatch, cap, output):
+    monkeypatch.setattr(config, "LLM_MAX_TOKENS", cap)
+    assert budget.estimate_tokens("s" * 10, "p" * 20) == 10 + output
+    assert budget.estimate_tokens("s", "") == 1 + output  # rounds up
+
+
+def test_concurrent_reservations_lose_nothing_under_the_lock():
     b = make_budget(limit=10**9)
-    threads = [threading.Thread(target=lambda: [b.add(1) for _ in range(20)]) for _ in range(8)]
+    threads = [threading.Thread(target=lambda: [b.reserve(1) for _ in range(20)]) for _ in range(8)]
     for t in threads:
         t.start()
     for t in threads:
@@ -108,8 +138,8 @@ def test_the_lock_is_held_from_read_to_write():
         seen.append(b.lock.locked())
         return real_upsert(*args, **kwargs)
     b.client.upsert = upsert
-    b.add(3)
-    assert seen == [True]
+    b.correct(b.reserve(3), 1)
+    assert seen == [True, True]
 
 
 class BrokenClient:
@@ -121,27 +151,38 @@ class BrokenClient:
         return fail
 
 
-def test_fail_open_a_broken_counter_allows_and_logs_without_url_or_key(monkeypatch, caplog):
+def test_fail_closed_a_broken_counter_refuses_with_store_error_and_logs_without_url_or_key(monkeypatch, caplog):
     monkeypatch.setattr(config, "QDRANT_API_KEY", FAKE_QDRANT_KEY)
     b = make_budget(client=BrokenClient())
+    with caplog.at_level(logging.ERROR, logger="uvicorn.error"), pytest.raises(StoreError) as e:
+        b.reserve(10)
+    assert "usage counter: reserving failed (RuntimeError" in caplog.text
+    assert FAKE_QDRANT_KEY not in caplog.text + str(e.value) and "cluster.example" not in caplog.text + str(e.value)
+
+
+def test_a_failed_correction_only_logs_and_keeps_the_reservation(monkeypatch, caplog):
+    b = make_budget(limit=1000)
+    r = b.reserve(400)
+    real = b.client
+    b.client = BrokenClient()
     with caplog.at_level(logging.ERROR, logger="uvicorn.error"):
-        assert b.allows()
-        b.add(10)  # never raises
-    assert "usage counter: reading failed (RuntimeError" in caplog.text
-    assert "usage counter: writing failed (RuntimeError" in caplog.text
-    assert FAKE_QDRANT_KEY not in caplog.text and "cluster.example" not in caplog.text
+        b.correct(r, 10)  # never raises: the answer is already made
+    b.client = real
+    assert "usage counter: correcting failed" in caplog.text and b.used() == 400
 
 
 class FakeLLM:
-    """Stands in for LLMClient: answers and reports usage."""
+    """Stands in for LLMClient: answers and reports usage. An error after a partial run can still report usage."""
     calls = 0
 
-    def __init__(self, usage=None, error=None):
+    def __init__(self, usage=None, error=None, error_usage=None):
         self.usage, self.error, self.last_usage = usage or {"prompt_tokens": 40, "completion_tokens": 10}, error, {}
+        self.error_usage = error_usage or {}
 
     def generate(self, system, prompt):
         FakeLLM.calls += 1
         if self.error:
+            self.last_usage = self.error_usage
             raise self.error
         self.last_usage = self.usage
         return "Yes [a_2020]."
@@ -153,15 +194,76 @@ def fake_llm():
     return FakeLLM
 
 
-def test_budgeted_generate_checks_then_calls_then_adds_usage(fake_llm):
+@pytest.fixture
+def small_reserve(monkeypatch):
+    """Each call reserves 2 (prompt "s"+"u" → 1 token) + 49 (output cap) = 50 tokens."""
+    monkeypatch.setattr(config, "LLM_MAX_TOKENS", 49)
+
+
+def test_budgeted_generate_reserves_then_calls_then_corrects_to_real_usage(fake_llm, small_reserve):
     b = make_budget(limit=100)
-    gen = BudgetedGenerate(b, client_factory=fake_llm)
-    assert gen("sys", "user") == "Yes [a_2020]." and b.used() == 50
-    gen("sys", "user")
-    assert b.used() == 100 and fake_llm.calls == 2
+    llm_ = fake_llm(usage={"total_tokens": 30})
+    gen = BudgetedGenerate(b, client_factory=lambda: llm_)
+    assert gen("s", "u") == "Yes [a_2020]." and b.used() == 30
+    gen("s", "u")
+    assert b.used() == 60 and fake_llm.calls == 2
     with pytest.raises(DailyLimitReached):
-        gen("sys", "user")
-    assert fake_llm.calls == 2  # over the budget: no LLM call
+        gen("s", "u")  # 60 + 50 reserved > 100
+    assert fake_llm.calls == 2 and b.used() == 60  # refused: no LLM call, nothing counted
+
+
+def test_budgeted_generate_releases_the_reservation_on_an_llm_error(fake_llm, small_reserve):
+    b = make_budget(limit=100)
+    gen = BudgetedGenerate(b, client_factory=lambda: fake_llm(error=LLMError("LLM m: HTTP 502")))
+    with pytest.raises(LLMError):
+        gen("s", "u")
+    assert b.used() == 0
+    gen = BudgetedGenerate(b, client_factory=lambda: fake_llm(error=LLMError("empty"), error_usage={"total_tokens": 7}))
+    with pytest.raises(LLMError):
+        gen("s", "u")
+    assert b.used() == 7  # tokens the provider reported for a failed answer stay counted
+
+
+def test_budgeted_generate_fails_closed_without_calling_the_llm(fake_llm):
+    gen = BudgetedGenerate(make_budget(client=BrokenClient()), client_factory=fake_llm)
+    with pytest.raises(StoreError):
+        gen("s", "u")
+    assert fake_llm.calls == 0
+
+
+def test_concurrent_requests_cannot_all_pass_before_any_is_counted(small_reserve):
+    """10 calls at once against room for 3 reservations of 50: exactly 3 reach the LLM. Each LLM call blocks until
+    all 10 have tried, so with today's check-then-add every one would have passed."""
+    b = make_budget(limit=150)
+    started, release, calls = threading.Semaphore(0), threading.Event(), []
+
+    class SlowLLM:
+        last_usage = {}
+
+        def generate(self, system, prompt):
+            calls.append(1)
+            started.release()
+            release.wait(5)
+            self.last_usage = {"total_tokens": 50}
+            return "ok"
+    gen, refused = BudgetedGenerate(b, client_factory=SlowLLM), []
+
+    def one():
+        try:
+            gen("s", "u")
+        except DailyLimitReached:
+            refused.append(1)
+    threads = [threading.Thread(target=one) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for _ in range(3):
+        assert started.acquire(timeout=5)
+    while len(refused) < 7:
+        threading.Event().wait(0.01)
+    release.set()
+    for t in threads:
+        t.join(5)
+    assert (len(calls), len(refused), b.used()) == (3, 7, 150)
 
 
 def test_budgeted_generate_without_a_budget_just_calls(fake_llm):
@@ -186,7 +288,7 @@ def test_a_refusal_never_checks_the_budget_or_calls_the_llm(fake_llm):
 
 def counter_with(client, tokens=1234):
     b = DailyBudget(client, 10**6, today=Day())
-    b.add(tokens)
+    b.reserve(tokens)
     return b
 
 

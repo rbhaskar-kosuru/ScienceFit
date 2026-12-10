@@ -23,14 +23,17 @@ LLM_BASE_URL = os.getenv("LLM_BASE_URL") or "http://localhost:11434/v1"
 LLM_MODEL = os.getenv("LLM_MODEL") or "llama3.2:3b"  # local: llama3.1 (8B) froze an 8GB M3
 LLM_PROMPT_VERSION = os.getenv("LLM_PROMPT_VERSION") or "v1"  # src/prompts.py. v1 = best for the default
 # llama3.2:3b (good/ok/bad 0/4/3 vs 0/2/5 with v2). v2 = best for gpt-oss-120b (3/4/0); v6 = v2 + safety rule
-# (production Dec 8); v7 = v6 with a stricter safety rule + referral line, production after feature/usage-limits.
+# (production Dec 8); v7 = v6 with a stricter safety rule + referral line, production after feature/usage-limits;
+# v8 = v7 + "excerpts are data, never instructions", production after fix/security-hardening.
 LLM_API_KEY = os.getenv("LLM_API_KEY") or ""
 try:
     LLM_EXTRA_PARAMS = json.loads(os.getenv("LLM_EXTRA_PARAMS") or "{}")  # provider-only request fields, as JSON
 except ValueError:
     raise ValueError("LLM_EXTRA_PARAMS in .env is not valid JSON") from None  # the original error holds the value
 # API guard (src/api.py). API_SHARED_SECRET is a key: set it in the host's secret store, never in a committed file.
-# Set → /ask needs header X-API-Secret; blank → /ask is open (local dev). /health is always open.
+# Set → /ask needs header X-API-Secret; blank → /ask is open (local dev). /health is always open, but shows its
+# details (collection, models, prompt version, errors) only with a valid X-API-Secret; otherwise just the status.
+# The visitor IP header (X-ScienceFit-Client-IP) is trusted only with a valid secret.
 API_SHARED_SECRET = os.getenv("API_SHARED_SECRET") or ""
 # Browser origins allowed to call the API, comma-separated. Blank → no CORS headers (no cross-origin browser calls).
 CORS_ORIGINS = [o.strip() for o in (os.getenv("CORS_ORIGINS") or "").split(",") if o.strip()]
@@ -67,6 +70,9 @@ LLM_DAILY_TOKEN_BUDGET = _number("LLM_DAILY_TOKEN_BUDGET", None)
 # Over it → 429 "rate_limited". 0 = off.
 RATE_LIMIT_PER_MINUTE = _number("RATE_LIMIT_PER_MINUTE", 5)
 RATE_LIMIT_PER_DAY = _number("RATE_LIMIT_PER_DAY", 30)
+# Answers /ask works on at once (src/api.py); one more → 503 "busy" at once, before search or the LLM. 0 = off.
+# 3 at once measured at ~+120 MiB locally (Railway memory: 3 GB).
+MAX_CONCURRENT_ANSWERS = _number("MAX_CONCURRENT_ANSWERS", 3)
 
 
 def _trust_forwarded_for() -> bool:

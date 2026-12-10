@@ -27,9 +27,10 @@ function limitError(body: unknown): RouteError {
   return (body as { limit?: unknown }).limit === "day" ? "rate_limited_day" : "rate_limited";
 }
 
-/** 502/503 with an API error code is a real failure; without one the API is asleep or loading. */
+/** 502/503 with an API error code is a real failure or busy; without one the API is asleep or loading. */
 function unavailable(body: unknown): Response {
   const code = apiCode(body);
+  if (code === "busy") return fail("busy", 503);
   if (code === "llm_error") return fail("llm_error", 502);
   if (code === "store_error" || code === "internal_error") return fail("failed", 502);
   return fail("starting", 503);

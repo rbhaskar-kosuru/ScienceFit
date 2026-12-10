@@ -11,7 +11,7 @@ import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Callable
+from typing import Callable, Iterator
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -23,11 +23,13 @@ from . import config
 from .budget import DAILY_LIMIT_TEXT, DailyLimitReached, make_generate
 from .llm import LLMError, LLMQuotaError
 from .rag import RAG
-from .ratelimit import RateLimited, RateLimiter, client_ip
+from .ratelimit import RateLimited, RateLimiter, client_ip, valid_ip
 from .redact import redact
 from .store import StoreError, VectorStore
 
 SECRET_HEADER = "X-API-Secret"
+CLIENT_IP_HEADER = "X-ScienceFit-Client-IP"  # the visitor's IP, set by the web page's server route
+BUSY_TEXT = "ScienceFit is busy, try again in a moment."
 WARM_UP_TEXT = "warm up"
 URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.I)  # logs name the service, never the request URL
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
@@ -115,7 +117,7 @@ def warn_prompt_version() -> bool:
     if os.getenv("LLM_PROMPT_VERSION") or is_local(config.LLM_BASE_URL):
         return False
     log.warning("LLM_PROMPT_VERSION is not set for a hosted LLM (%s): using the code default %s; "
-                "set it explicitly (v7 for gpt-oss-120b)", config.LLM_MODEL, config.LLM_PROMPT_VERSION)
+                "set it explicitly (v8 for gpt-oss-120b)", config.LLM_MODEL, config.LLM_PROMPT_VERSION)
     return True
 
 
@@ -166,13 +168,15 @@ def get_rag(state: Models = Depends(get_models)) -> RAG:
     return state.rag
 
 
+def has_valid_secret(given: str | None) -> bool:
+    """True only when API_SHARED_SECRET is set and `given` matches it (constant-time). Blank secret → never."""
+    expected = config.API_SHARED_SECRET
+    return bool(expected) and hmac.compare_digest((given or "").encode(), expected.encode())
+
+
 def require_secret(x_api_secret: str | None = Header(None)) -> None:
     """Read at request time, so a blank API_SHARED_SECRET leaves /ask open. One reply for missing and wrong."""
-    expected = config.API_SHARED_SECRET
-    if not expected:
-        return
-    given = x_api_secret or ""
-    if not hmac.compare_digest(given.encode(), expected.encode()):
+    if config.API_SHARED_SECRET and not has_valid_secret(x_api_secret):
         raise HTTPException(status_code=401, detail="unauthorized")
 
 
@@ -228,14 +232,58 @@ def checked_query(q: Query) -> Query:
     return q
 
 
+class Busy(Exception):
+    pass
+
+
+class AnswerSlots:
+    """At most `size` answers at once; take() never waits. size 0 or None = no cap. A semaphore, not a lock: FastAPI
+    may release from another thread."""
+
+    def __init__(self, size: int | None):
+        self.size = size or 0
+        self._free = threading.BoundedSemaphore(self.size) if self.size else None
+
+    def take(self) -> bool:
+        return self._free is None or self._free.acquire(blocking=False)
+
+    def give_back(self) -> None:
+        if self._free is not None:
+            self._free.release()
+
+
+slots = AnswerSlots(config.MAX_CONCURRENT_ANSWERS)
+
+
+def held_slot(q: Query = Depends(checked_query)) -> Iterator[Query]:
+    """One of MAX_CONCURRENT_ANSWERS slots for the whole answer, or 503 busy at once: after the secret and length
+    check, before the rate limit (a busy reply isn't counted), the model wait, search or the LLM."""
+    if not slots.take():
+        raise Busy()
+    try:
+        yield q
+    finally:
+        slots.give_back()
+
+
 limiter = RateLimiter(config.RATE_LIMIT_PER_MINUTE, config.RATE_LIMIT_PER_DAY)
 
 
-def limited_query(request: Request, q: Query = Depends(checked_query)) -> Query:
-    """Per-client rate limit, after the secret and the length check and before the model wait, search or the LLM.
-    The IP is used for the count only: never logged, never stored on disk (src/ratelimit.py)."""
+def rate_limit_key(request: Request) -> str:
+    """The web page's X-ScienceFit-Client-IP when the request carries a valid shared secret (only the page's server
+    route has it); otherwise X-Forwarded-For if trusted, else the socket peer (src/ratelimit.py)."""
+    if has_valid_secret(request.headers.get(SECRET_HEADER)):
+        sent = valid_ip(request.headers.get(CLIENT_IP_HEADER) or "")
+        if sent:
+            return sent
     peer = request.client.host if request.client else None
-    limiter.check(client_ip(request.headers.get("x-forwarded-for"), peer, config.TRUST_FORWARDED_FOR))
+    return client_ip(request.headers.get("x-forwarded-for"), peer, config.TRUST_FORWARDED_FOR)
+
+
+def limited_query(request: Request, q: Query = Depends(held_slot)) -> Query:
+    """Per-client rate limit, after the secret, the length check and the slot, before the model wait, search or the
+    LLM. The IP is used for the count only: never logged, never stored on disk (src/ratelimit.py)."""
+    limiter.check(rate_limit_key(request))
     return q
 
 
@@ -269,12 +317,15 @@ def apply_models(body: dict, state: Models) -> None:
 
 
 @app.get("/health")
-def health(store: VectorStore = Depends(get_store), state: Models = Depends(get_models)) -> JSONResponse:
+def health(store: VectorStore = Depends(get_store), state: Models = Depends(get_models),
+           x_api_secret: str | None = Header(None)) -> JSONResponse:
     """200 only when the models are loaded and the index can answer; 503 while loading, after a failed load, or on
-    an empty or unreachable store, so host checks see it."""
+    an empty or unreachable store, so host checks see it. Public body: {"status"} only; the details (collection,
+    models, prompt version, errors) need a valid X-API-Secret."""
     body = store_health(store)
     apply_models(body, state)
-    return JSONResponse(body, status_code=200 if body["status"] == "ok" else 503)
+    public = body if has_valid_secret(x_api_secret) else {"status": body["status"]}
+    return JSONResponse(public, status_code=200 if body["status"] == "ok" else 503)
 
 
 def error_reply(status: int, detail: str, code: str) -> JSONResponse:
@@ -307,6 +358,12 @@ def failure(e: Exception) -> JSONResponse:
 @app.exception_handler(QuestionTooLong)
 def question_too_long(request, exc: QuestionTooLong) -> JSONResponse:
     return error_reply(422, TOO_LONG, "question_too_long")
+
+
+@app.exception_handler(Busy)
+def busy(request, exc: Busy) -> JSONResponse:
+    log.warning("busy: %s answers already running", slots.size)
+    return error_reply(503, BUSY_TEXT, "busy")
 
 
 @app.exception_handler(RateLimited)

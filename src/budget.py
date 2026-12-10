@@ -1,27 +1,43 @@
-"""Daily LLM token budget (config.LLM_DAILY_TOKEN_BUDGET): the API checks it before each LLM call and adds the
-provider's reported usage (input + output tokens) after. One point per UTC day in the Qdrant collection
-config.USAGE_COLLECTION (created on first use; no vectors). It is not an index: ingest, alias switches and migrate
-never touch it.
+"""Daily LLM token budget (config.LLM_DAILY_TOKEN_BUDGET), counted per UTC day in the Qdrant collection
+config.USAGE_COLLECTION (one point per day, created on first use; no vectors). It is not an index: ingest, alias
+switches and migrate never touch it.
 
-Fail open: if the counter can't be read or written, the error is logged (no URL or key) and the question is
-answered; the provider's own daily limit (LLMQuotaError) still stops spending.
+Exact within one process: before each LLM call the API reserves an upper bound (a prompt-size estimate plus the
+output cap) and refuses if it doesn't fit; after the call it corrects the count to the provider's reported usage, which
+releases the unused part (all of it when the call failed). Reserve and correct each hold a lock from read to write, so
+concurrent requests can't all pass before any is counted.
+
+Fail closed: if the counter can't be read or written when reserving, the question is refused (StoreError → 503
+store_error), never answered unmetered. A failed correction after an answer only logs: the reservation, an upper
+bound, stays counted.
 """
 import logging
+import math
 import threading
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable
 
 from . import config
 from .llm import LLMClient
 from .redact import redact
-from .store import URL
+from .store import URL, StoreError
 
 DAILY_LIMIT_TEXT = "Daily limit reached. Try again tomorrow."
+CHARS_PER_TOKEN = 3  # conservative: English runs ~4 characters per token, so the estimate is high, not low
+DEFAULT_OUTPUT_RESERVE = 4096  # reserved for the answer when LLM_MAX_TOKENS is blank (no output cap sent)
 log = logging.getLogger("uvicorn.error")
 
 
 class DailyLimitReached(Exception):
-    """The day's token budget is spent: no LLM call was made."""
+    """The day's token budget can't cover this call: no LLM call was made."""
+
+
+@dataclass(frozen=True)
+class Reservation:
+    """Tokens held for one call, on the UTC day they were reserved (a call across midnight corrects that day)."""
+    day: str
+    tokens: int
 
 
 def utc_today() -> str:
@@ -42,10 +58,15 @@ def usage_tokens(usage: dict) -> int:
     return sum(p for p in parts if isinstance(p, int))
 
 
-def _log_failure(what: str, e: Exception) -> None:
+def estimate_tokens(system: str, prompt: str) -> int:
+    """Upper bound for one call: the prompt at CHARS_PER_TOKEN plus the output cap."""
+    output = config.LLM_MAX_TOKENS or DEFAULT_OUTPUT_RESERVE
+    return math.ceil((len(system) + len(prompt)) / CHARS_PER_TOKEN) + output
+
+
+def _safe_detail(e: Exception) -> str:
     """Exception type and redacted message only: Qdrant client errors can hold the request URL."""
-    detail = URL.sub("<url>", redact(e, config.QDRANT_API_KEY))[:200]
-    log.error("usage counter: %s failed (%s: %s); answering anyway", what, type(e).__name__, detail)
+    return f"{type(e).__name__}: {URL.sub('<url>', redact(e, config.QDRANT_API_KEY))[:200]}"
 
 
 class DailyBudget:
@@ -64,52 +85,64 @@ class DailyBudget:
         points = self.client.retrieve(self.collection, [day_id(day)], with_payload=True)
         return int(points[0].payload.get("tokens", 0)) if points else 0
 
+    def _write(self, day: str, total: int) -> None:
+        from qdrant_client import models
+        self.client.upsert(self.collection, wait=True, points=[
+            models.PointStruct(id=day_id(day), vector={}, payload={"day": day, "tokens": total})])
+
     def used(self) -> int:
-        """Tokens used today (0 for a new day)."""
+        """Tokens counted today (0 for a new day), reservations included."""
         with self.lock:
             self._ensure()
             return self._read(self.today())
 
-    def allows(self) -> bool:
-        """True while today's usage is under the limit, or when the counter can't be read (fail open)."""
-        try:
-            return self.used() < self.limit
-        except Exception as e:
-            _log_failure("reading", e)
-            return True
-
-    def add(self, tokens: int) -> None:
-        """Add a call's tokens to today's total. A write error is logged, never raised."""
-        if tokens <= 0:
-            return
-        from qdrant_client import models
+    def reserve(self, tokens: int) -> Reservation:
+        """Counts `tokens` now. DailyLimitReached if they don't fit in what is left today; StoreError (fail closed) if
+        the counter can't be read or written."""
         try:
             with self.lock:
                 self._ensure()
                 day = self.today()
-                total = self._read(day) + tokens
-                self.client.upsert(self.collection, wait=True, points=[
-                    models.PointStruct(id=day_id(day), vector={}, payload={"day": day, "tokens": total})])
+                used = self._read(day)
+                if used + tokens > self.limit:
+                    raise DailyLimitReached()
+                self._write(day, used + tokens)
+        except DailyLimitReached:
+            raise
         except Exception as e:
-            _log_failure("writing", e)
+            log.error("usage counter: reserving failed (%s); refusing", _safe_detail(e))
+            raise StoreError("usage counter: reserving failed") from None
+        return Reservation(day, tokens)
+
+    def correct(self, reservation: Reservation, actual: int) -> None:
+        """Replaces the reservation with the real usage (0 releases it all). A write error is logged, never raised:
+        the reservation, an upper bound, stays counted."""
+        if actual == reservation.tokens:
+            return
+        try:
+            with self.lock:
+                total = self._read(reservation.day) - reservation.tokens + actual
+                self._write(reservation.day, max(0, total))
+        except Exception as e:
+            log.error("usage counter: correcting failed (%s); the reservation stays counted", _safe_detail(e))
 
 
 class BudgetedGenerate:
-    """The RAG's generate(system, prompt): checks the budget, calls the LLM, adds the reported usage. With no budget
-    it just calls the LLM."""
+    """The RAG's generate(system, prompt): reserves, calls the LLM, corrects to the reported usage (on success or
+    failure). With no budget it just calls the LLM."""
 
     def __init__(self, budget: DailyBudget | None, client_factory: Callable[[], LLMClient] = LLMClient):
         self.budget, self.client_factory = budget, client_factory
 
     def __call__(self, system: str, prompt: str) -> str:
-        if self.budget is not None and not self.budget.allows():
-            raise DailyLimitReached()
         client = self.client_factory()
+        if self.budget is None:
+            return client.generate(system, prompt)
+        reservation = self.budget.reserve(estimate_tokens(system, prompt))
         try:
             return client.generate(system, prompt)
         finally:
-            if self.budget is not None:
-                self.budget.add(usage_tokens(client.last_usage))
+            self.budget.correct(reservation, usage_tokens(client.last_usage))
 
 
 def make_generate(client) -> BudgetedGenerate:

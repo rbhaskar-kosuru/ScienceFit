@@ -4,10 +4,10 @@ per UTC day, per client IP. Separate from the daily LLM token budget (src/budget
 Counts live in memory only (a restart or a sleep resets them). IPs are never logged or written to disk; in memory
 each IP is kept only as a keyed hash (HMAC with a random per-process key), so even a memory dump holds no address.
 
-The client IP: behind Railway's proxy every request comes from the proxy, so the real client is the first entry of
-X-Forwarded-For (the web page's server route sets it to the visitor's IP, and only it holds the shared secret).
-That header is trusted only when config.TRUST_FORWARDED_FOR is on (production); otherwise anyone could pick a new
-"IP" per request, so the socket peer is used.
+The client IP (src/api.py rate_limit_key): the web page's server route sends the visitor's IP in
+X-ScienceFit-Client-IP, used only when the request also carries a valid shared secret. Without it, today's rule:
+behind Railway's proxy every request comes from the proxy, so the first X-Forwarded-For entry is used when
+config.TRUST_FORWARDED_FOR is on (production); otherwise anyone could pick a new "IP" per request, so the socket peer.
 """
 import hashlib
 import hmac

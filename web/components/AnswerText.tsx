@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import { citationId, linkCitations } from "@/lib/citations";
+import { isAllowedLink } from "@/lib/links";
 
 type Props = {
   answer: string;
@@ -18,12 +19,14 @@ function CitationTag(props: { id: string; label: ReactNode; active: boolean; onT
   );
 }
 
-/** Answer Markdown (no raw HTML, no images) with citations as numbered tags. */
+/** Answer Markdown (no raw HTML, no images) with citations as numbered tags. Other links are clickable only for
+ * doi.org, PubMed and Europe PMC; any other link shows as its text, without the URL. */
 export function AnswerText({ answer, numbers, activeId, onToggle }: Props) {
   const components = useMemo<Components>(() => ({
     a({ href, children }) {
       const id = citationId(href);
       if (id) return <CitationTag id={id} label={children} active={id === activeId} onToggle={onToggle} />;
+      if (!isAllowedLink(href)) return <>{children}</>;
       return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
     },
   }), [activeId, onToggle]);

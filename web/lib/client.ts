@@ -21,6 +21,7 @@ export const MESSAGES = {
   llmError: "Model unavailable, try again later.",
   rateLimited: "You've asked a lot of questions; try again in a minute.",
   rateLimitedDay: "Daily limit reached; try again tomorrow.",
+  busy: "ScienceFit is busy, try again in a moment.",
 };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -82,11 +83,12 @@ export function errorMessage(error: RouteError): string {
   if (error === "llm_error") return MESSAGES.llmError;
   if (error === "rate_limited") return MESSAGES.rateLimited;
   if (error === "rate_limited_day") return MESSAGES.rateLimitedDay;
+  if (error === "busy") return MESSAGES.busy;
   return MESSAGES.failed;
 }
 
-/** After these the API may have gone to sleep: wake it again before the next question. Not after llm_error or a
- * limit: the API is awake. */
+/** After these the API may have gone to sleep: wake it again before the next question. Not after llm_error, a
+ * limit or busy: the API is awake. */
 export function needsWake(error: RouteError): boolean {
   return error === "starting" || error === "unreachable";
 }
