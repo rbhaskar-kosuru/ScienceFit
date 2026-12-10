@@ -13,6 +13,7 @@ describe("friendly error messages", () => {
     expect(errorMessage("llm_error")).toBe("Model unavailable, try again later.");
     expect(errorMessage("rate_limited")).toBe("You've asked a lot of questions; try again in a minute.");
     expect(errorMessage("rate_limited_day")).toBe("Daily limit reached; try again tomorrow.");
+    expect(errorMessage("busy")).toBe("ScienceFit is busy, try again in a moment.");
   });
 
   it("wakes the API again only after 503 or a dropped connection", () => {
@@ -25,6 +26,7 @@ describe("friendly error messages", () => {
     expect(needsWake("llm_error")).toBe(false);
     expect(needsWake("rate_limited")).toBe(false);
     expect(needsWake("rate_limited_day")).toBe(false);
+    expect(needsWake("busy")).toBe(false); // busy is not asleep: no wake, no loading state
   });
 });
 
@@ -43,5 +45,18 @@ describe("askQuestion", () => {
     vi.stubGlobal("fetch", fetchMock);
     expect(await askQuestion("q?")).toEqual({ kind: "error", error: code });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("busy", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("asks once, shows the busy message and never retries", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "busy" }), { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await askQuestion("q?");
+    expect(result).toEqual({ kind: "error", error: "busy" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(errorMessage("busy")).toBe(MESSAGES.busy);
   });
 });

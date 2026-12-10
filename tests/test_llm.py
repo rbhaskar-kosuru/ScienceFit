@@ -525,9 +525,10 @@ def test_smoke_eval_against_a_live_url_waits_for_health_sends_the_secret_and_nev
         def json(self):
             return self._body
 
-    def fake_get(url, timeout):
-        assert url == "https://api.example.test/health"
-        return Reply(next(health))
+    def fake_get(url, headers, timeout):
+        assert url == "https://api.example.test/health" and headers == {"X-API-Secret": secret}
+        status = next(health)
+        return Reply(status, {"status": "ok", "prompt_version": "v8"} if status == 200 else {"status": "loading"})
 
     def fake_post(url, json, headers, timeout):
         sent.append(headers)
@@ -544,7 +545,7 @@ def test_smoke_eval_against_a_live_url_waits_for_health_sends_the_secret_and_nev
     with pytest.raises(SystemExit):
         run_smoke.main(["--url", "https://api.example.test/"])
     out = capsys.readouterr().out
-    assert "wake: /health 200 after" in out and "secret set: True" in out
+    assert "wake: /health 200 after" in out and "secret set: True" in out and "PROMPT_VERSION (API): v8" in out
     assert all(h == {"X-API-Secret": secret} for h in sent) and len(sent) == len(json.loads(run_smoke.CASES.read_text()))
     assert "Q2  ERROR" in out and "API /ask: HTTP 502" in out
     assert secret not in out and "api.example.test" not in out

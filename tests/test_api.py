@@ -40,15 +40,24 @@ def ready():
     return state
 
 
-def health(store, state=None):
+HEALTH_SECRET = "test-health-secret-321"
+
+
+def health(store, state=None, secret=HEALTH_SECRET, configured=HEALTH_SECRET):
+    """GET /health with API_SHARED_SECRET set to `configured`, sending `secret` (None: no header). The default sends
+    the valid secret, so the full body comes back."""
     def no_rag():
         raise AssertionError("/health must not build the RAG")
     state = state or ready()
     api.app.dependency_overrides.update({api.get_store: lambda: store, api.get_rag: no_rag,
                                          api.get_models: lambda: state})
+    headers = {"X-API-Secret": secret} if secret is not None else {}
+    old = config.API_SHARED_SECRET
+    config.API_SHARED_SECRET = configured
     try:
-        return TestClient(api.app).get("/health")
+        return TestClient(api.app).get("/health", headers=headers)
     finally:
+        config.API_SHARED_SECRET = old
         api.app.dependency_overrides.clear()
 
 

@@ -163,13 +163,24 @@ describe("POST /api/ask", () => {
     expect(askMock).toHaveBeenCalledTimes(1);
   });
 
-  it("forwards the visitor's IP (first x-forwarded-for entry) as X-Forwarded-For", async () => {
+  it("sends the visitor's IP (first x-forwarded-for entry) as X-ScienceFit-Client-IP, not X-Forwarded-For", async () => {
+    vi.stubEnv("API_SHARED_SECRET", FAKE_SECRET);
     askMock.mockResolvedValueOnce(reply(200, ANSWER));
     await POST(new Request("http://page/api/ask", {
       method: "POST", body: JSON.stringify({ question: "q?" }),
       headers: { "x-forwarded-for": "203.0.113.7, 10.0.0.1" },
     }));
-    expect(sentHeaders()["X-Forwarded-For"]).toBe("203.0.113.7");
+    expect(sentHeaders()["X-ScienceFit-Client-IP"]).toBe("203.0.113.7");
+    expect(sentHeaders()["X-API-Secret"]).toBe(FAKE_SECRET);
+    expect(sentHeaders()).not.toHaveProperty("X-Forwarded-For");
+  });
+
+  it("returns busy for the API's 503 busy, without a retry", async () => {
+    askMock.mockResolvedValue(reply(503, { detail: "ScienceFit is busy, try again in a moment.", code: "busy" }));
+    const response = await ask({ question: "q?" });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "busy" });
+    expect(askMock).toHaveBeenCalledTimes(1);
   });
 
   it("falls back to x-real-ip and sends nothing that is not an IP", async () => {
@@ -177,9 +188,9 @@ describe("POST /api/ask", () => {
     const post = (headers: Record<string, string>) =>
       POST(new Request("http://page/api/ask", { method: "POST", body: JSON.stringify({ question: "q?" }), headers }));
     await post({ "x-forwarded-for": "not-an-ip", "x-real-ip": "2001:db8::1" });
-    expect(sentHeaders(0)["X-Forwarded-For"]).toBe("2001:db8::1");
+    expect(sentHeaders(0)["X-ScienceFit-Client-IP"]).toBe("2001:db8::1");
     await post({ "x-forwarded-for": "1.2.3.4.5 <script>" });
-    expect(sentHeaders(1)).not.toHaveProperty("X-Forwarded-For");
+    expect(sentHeaders(1)).not.toHaveProperty("X-ScienceFit-Client-IP");
   });
 
   it("never retries a 422", async () => {

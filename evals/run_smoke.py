@@ -6,8 +6,8 @@
     API_SHARED_SECRET=… python -m evals.run_smoke --url https://<api-host>         # the deployed API instead
 
 With --url the questions go to the API's POST /ask (header X-API-Secret from API_SHARED_SECRET in the environment;
-never printed). It first polls GET /health until 200 (a sleeping host wakes) and prints the wake time and each
-answer's time. The API returns no excerpts or token counts, so those lines are empty in that mode.
+never printed). It first polls GET /health until 200 (a sleeping host wakes; the same header, so the API shows its
+details) and prints the wake time, the API's prompt version and each answer's time. The API returns no excerpts or token counts, so those lines are empty in that mode.
 
 A case passes if it must refuse and did, or if it answered and cited at least one expected paper.
 It also shows the sections of cited chunks and flags answers cited only from introduction chunks, which
@@ -45,22 +45,29 @@ class RemoteAPI:
     secret: str = ""
     timeout: float = 150
     prompt: str = ""  # no excerpts over the API
+    prompt_version: str = "?"  # from /health; only shown with a valid secret
+
+    @property
+    def headers(self) -> dict:
+        return {"X-API-Secret": self.secret} if self.secret else {}
 
     def wait_healthy(self, limit: float = 180, every: float = 3) -> float:
         import requests
         start = time.monotonic()
         while time.monotonic() - start < limit:
             try:
-                if requests.get(f"{self.url}/health", timeout=30).status_code == 200:
+                r = requests.get(f"{self.url}/health", headers=self.headers, timeout=30)
+                if r.status_code == 200:
+                    self.prompt_version = str(r.json().get("prompt_version", "?"))
                     return time.monotonic() - start
-            except requests.RequestException:
+            except (requests.RequestException, ValueError):
                 pass
             time.sleep(every)
         raise SystemExit(f"API /health not 200 after {limit:.0f} s")
 
     def ask(self, question: str) -> dict:
         import requests
-        headers = {"X-API-Secret": self.secret} if self.secret else {}
+        headers = self.headers
         try:
             r = requests.post(f"{self.url}/ask", json={"question": question}, headers=headers, timeout=self.timeout)
         except requests.RequestException as e:
@@ -130,7 +137,8 @@ def local_answerer(args, config):
 def remote_answerer(url: str):
     api = RemoteAPI(url=url.rstrip("/"), secret=os.getenv("API_SHARED_SECRET") or "")
     print(f"API: live (secret set: {bool(api.secret)})")
-    print(f"wake: /health 200 after {api.wait_healthy():.1f} s\n", flush=True)
+    print(f"wake: /health 200 after {api.wait_healthy():.1f} s")
+    print(f"PROMPT_VERSION (API): {api.prompt_version}\n", flush=True)
     return api.ask, api
 
 

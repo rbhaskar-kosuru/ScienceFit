@@ -9,8 +9,11 @@ export const HEALTH_TIMEOUT_MS = 5_000;
 // Worst case per question: one health check + two /ask tries = 5 + 70 + 70 = 145 s, under the route's maxDuration.
 const RETRY_STATUSES = new Set([502, 503]);
 // The API's own failures, with a `code`: not "asleep or loading", so a second try would not help. llm_error has
-// already been retried once by the API itself.
-const NO_RETRY_CODES = new Set(["llm_error", "store_error", "internal_error"]);
+// already been retried once by the API itself; busy (too many answers at once) is shown, never retried.
+const NO_RETRY_CODES = new Set(["llm_error", "store_error", "internal_error", "busy"]);
+
+// The visitor's IP for the API's per-client rate limit; the API trusts it only next to a valid X-API-Secret.
+export const CLIENT_IP_HEADER = "X-ScienceFit-Client-IP";
 
 export type UpstreamConfig = {
   baseUrl: string;
@@ -83,14 +86,14 @@ export function visitorIp(headers: Headers): string | null {
 
 /**
  * POST /ask with only {question}; `wasAsleep` comes from a health check made just before. `clientIp` goes in
- * X-Forwarded-For: behind Railway's proxy the API reads the first entry as the client.
+ * X-ScienceFit-Client-IP, which the API uses only because the request also carries the shared secret.
  */
 export async function askUpstream(
   question: string, config: UpstreamConfig, wasAsleep: boolean, clientIp: string | null = null,
 ): Promise<UpstreamResult> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (config.secret) headers["X-API-Secret"] = config.secret;
-  if (clientIp) headers["X-Forwarded-For"] = clientIp;
+  if (clientIp) headers[CLIENT_IP_HEADER] = clientIp;
   const init: RequestInit = { method: "POST", headers, body: JSON.stringify({ question }) };
   const first = await callOnce("/ask", init, config);
   if (!shouldRetry(first, wasAsleep)) return first;
@@ -103,6 +106,7 @@ export async function apiWasAsleep(config: UpstreamConfig): Promise<boolean> {
   return !(result.kind === "response" && result.status === 200);
 }
 
+/** GET /health without the secret: the API answers {"status"} only, which is all the page needs. */
 export async function healthUpstream(config: UpstreamConfig): Promise<UpstreamResult> {
   return callOnce("/health", { method: "GET" }, config);
 }

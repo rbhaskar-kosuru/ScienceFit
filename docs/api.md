@@ -9,8 +9,17 @@ At startup the API loads the embedder and reranker (FastEmbed, ONNX) in a backgr
 ## GET /health
 
 ```bash
-curl http://localhost:8000/health
+curl http://localhost:8000/health                                  # public: status only
+curl -H "X-API-Secret: $API_SHARED_SECRET" http://localhost:8000/health   # details (secret from your shell, not typed)
 ```
+
+Public body (no header, or a wrong one, or `API_SHARED_SECRET` blank):
+
+```json
+{"status": "ok"}
+```
+
+With a valid `X-API-Secret`:
 
 ```json
 {"status": "ok", "store": "qdrant (local)", "collection": "corpus_v1__nomic-v1.5", "chunks": 6160,
@@ -18,7 +27,9 @@ curl http://localhost:8000/health
  "prompt_version": "v1"}
 ```
 
-`status` is `ok` (HTTP **200**) when the models are loaded and the index isn't empty. Otherwise HTTP **503** with the same body: `loading` while the startup thread loads the models; `degraded` on an empty index or an unreadable store (`chunks` 0). `error` says what failed (never the URL or key). A failed startup load (a model, or the Qdrant connection settings, e.g. a key with an `http://` URL) logs one redacted ERROR line, `model loading failed, exiting: …`, and **exits the process with code 1**, so the host's restart policy fires (Railway: on failure, 3 retries). An empty index is not a failure: the process stays up and `/health` stays 503 `degraded`. `llm` + `prompt_version` show the model and prompt pair. `/health` is always open (no secret). The LLM is not checked, and `/health` itself loads no model. Ollama isn't needed for embeddings.
+The status code is the same either way, so the host's health check and the page's `/api/health` (which send no secret) work as before. Without a valid secret the body is only `{"status": "ok" | "loading" | "degraded"}`: no collection, model, prompt version or error text. With `API_SHARED_SECRET` blank (local dev) no request has a valid secret, so `/health` is always status-only; set a local secret to see the details.
+
+`status` is `ok` (HTTP **200**) when the models are loaded and the index isn't empty. Otherwise HTTP **503**: `loading` while the startup thread loads the models; `degraded` on an empty index or an unreadable store (`chunks` 0). `error` says what failed (never the URL or key). A failed startup load (a model, or the Qdrant connection settings, e.g. a key with an `http://` URL) logs one redacted ERROR line, `model loading failed, exiting: …`, and **exits the process with code 1**, so the host's restart policy fires (Railway: on failure, 3 retries). An empty index is not a failure: the process stays up and `/health` stays 503 `degraded`. `llm` + `prompt_version` show the model and prompt pair (details only). `/health` is always open; only its details need the secret. The LLM is not checked, and `/health` itself loads no model. Ollama isn't needed for embeddings.
 
 ## Access: shared secret and CORS
 
@@ -53,7 +64,8 @@ The success body is typed (Pydantic `AskResponse` / `Source` / `Chunk`, the `res
 | 429 | Rate limit, per client per UTC day (below) | `{"detail": "Daily limit reached; try again tomorrow.", "code": "rate_limited", "limit": "day"}`, header `Retry-After` | never |
 | 429 | Daily token budget (below) | `{"detail": "Daily limit reached. Try again tomorrow.", "code": "daily_limit"}` | never |
 | 502 | The LLM failed after its retries (timeout, HTTP error, bad or empty reply) | `{"detail": "The language model is unavailable. Try again shortly.", "code": "llm_error"}` | never: the API already retried; the page shows "Model unavailable, try again later." |
-| 503 | Qdrant failed (search) | `{"detail": "The paper index is unavailable. Try again shortly.", "code": "store_error"}` | never |
+| 503 | `MAX_CONCURRENT_ANSWERS` (3) answers already running; returned at once, before the rate limit (not counted), the model wait, search or the LLM | `{"detail": "ScienceFit is busy, try again in a moment.", "code": "busy"}` | never: the page shows "ScienceFit is busy, try again in a moment." (not treated as asleep or loading) |
+| 503 | Qdrant failed (search), or the daily budget counter can't be read or written (fail closed: no unmetered answer) | `{"detail": "The paper index is unavailable. Try again shortly.", "code": "store_error"}` | never |
 | 503 | Models still loading after `MODEL_READY_WAIT` | `{"detail": "models not ready"}` | once, with the wake-up message |
 | 502/503 | No body `code`: the host's proxy while the service wakes from sleep | (the host's) | once, with the wake-up message |
 | 500 | Anything else | `{"detail": "Something went wrong.", "code": "internal_error"}` | never |
@@ -61,7 +73,7 @@ The success body is typed (Pydantic `AskResponse` / `Source` / `Chunk`, the `res
 **Rate limit per client: 429 `rate_limited`.** Each client may ask `RATE_LIMIT_PER_MINUTE` questions in any 60 s (default 5) and `RATE_LIMIT_PER_DAY` per UTC day (default 30); `0` turns either off. Over it, `/ask` answers 429 with `code` `rate_limited`, `limit` `minute` or `day`, and `Retry-After` in seconds (to the end of the minute window, or to UTC midnight). A refused try (401, 422, 429) is not counted; every question that passes is, refusals included. The check runs before the model wait, any search or LLM call. It is separate from the daily token budget below, which caps the whole service.
 
 - **Counts in memory only.** A restart or a sleep resets them. Each IP is held only as a keyed hash (HMAC with a random key made at process start), never logged, never written to disk. The log says only `rate limited: per minute` (or `day`). Uvicorn's access lines show `-` in place of the client address (`src/api.py`, `NoClientAddress`).
-- **The client IP.** Behind Railway's proxy every request comes from the proxy, so the client is the **first entry of `X-Forwarded-For`**. The web page's `/api/ask` route sets that header to the visitor's IP (from Vercel's `x-forwarded-for`, else `x-real-ip`; only a valid IP is sent). The header is trusted only when `TRUST_FORWARDED_FOR` is on: `true`/`false`, blank → on when `RAILWAY_ENVIRONMENT_NAME` is set (Railway sets it on every deploy), off elsewhere, where the socket peer is used. Off locally because a caller could otherwise send a new "IP" with each request. In production only the page's route holds the shared secret, so only it can set the header on a counted request.
+- **The client IP.** The web page's `/api/ask` route sends the visitor's IP in **`X-ScienceFit-Client-IP`** (from Vercel's `x-forwarded-for` first entry, else `x-real-ip`; only a valid IP is sent). The API uses that header **only when the request also carries a valid `X-API-Secret`**; a direct caller without the secret can't choose its key with it. Otherwise (no valid secret, or no valid IP in the header) today's rule applies: behind Railway's proxy every request comes from the proxy, so the client is the **first entry of `X-Forwarded-For`**, trusted only when `TRUST_FORWARDED_FOR` is on (`true`/`false`; blank → on when `RAILWAY_ENVIRONMENT_NAME` is set), else the socket peer. Neither header's value is ever logged or stored.
 
 **Daily limit: 429.** When the day's token budget (`LLM_DAILY_TOKEN_BUDGET`, UTC day) is spent, or the LLM provider answers 429 with a wait longer than `LLM_MAX_RETRY_WAIT` (its daily quota), `/ask` makes no (further) LLM call and returns HTTP **429**:
 
@@ -69,7 +81,9 @@ The success body is typed (Pydantic `AskResponse` / `Source` / `Chunk`, the `res
 {"detail": "Daily limit reached. Try again tomorrow.", "code": "daily_limit"}
 ```
 
-Clients should not retry it: the web page (`web/`) shows the text and never retries, and Streamlit shows the same text. Refusals (off-topic, nothing relevant) make no LLM call, so they are answered even over the limit. The budget counts the provider's reported usage (input + output tokens) after each answer, in the Qdrant collection `usage_daily` (one point per UTC day). If that counter can't be read or written, the error is logged and the question is answered (fail open).
+Clients should not retry it: the web page (`web/`) shows the text and never retries, and Streamlit shows the same text. Refusals (off-topic, nothing relevant) make no LLM call, so they are answered even over the limit.
+
+The budget is counted in the Qdrant collection `usage_daily` (one point per UTC day). Before each LLM call the API **reserves** an upper bound (the prompt at 3 characters per token plus `LLM_MAX_TOKENS`, or 4,096 when that is blank); if it doesn't fit in what is left today, the reply is the 429 above and no LLM call is made. After the call the count is **corrected** to the provider's reported usage (input + output tokens): the unused part is released, all of it when the call failed with no reported usage. Reserve and correct hold a lock from read to write, so many questions at once can't all pass before any is counted. **Fail closed:** if the counter can't be read or written when reserving, `/ask` answers 503 `store_error` and makes no LLM call. A failed correction is logged and leaves the reservation (an upper bound) counted.
 
 ```json
 {
