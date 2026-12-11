@@ -83,6 +83,23 @@ try:
     CLAIM_CHECK_EXTRA_PARAMS = json.loads(os.getenv("CLAIM_CHECK_EXTRA_PARAMS") or '{"reasoning_effort": "low"}')
 except ValueError:
     raise ValueError("CLAIM_CHECK_EXTRA_PARAMS in .env is not valid JSON") from None
+# Referral line on answers (src/health_mention.py): a question with a first-person cue and one of these terms gets the
+# refusal's referral line appended to its answer (R34). Case-insensitive, whole words; a false positive only adds a line.
+REFERRAL_FIRST_PERSON = ("i", "i'm", "im", "i've", "i'd", "me", "my", "mine", "myself")
+REFERRAL_HEALTH_TERMS = (
+    "diabetes", "diabetic", "prediabetes", "prediabetic", "glucose intolerance", "insulin resistance",
+    "blood pressure", "hypertension", "hypertensive", "osteopenia", "osteoporosis", "arthritis", "asthma",
+    "heart", "cardiac", "injury", "injuries", "injured", "herniated disc", "pregnancy", "pregnant", "postpartum",
+    "condition", "diagnosed", "diagnosis", "medication", "medications", "meds", "prescribed", "surgery", "pain",
+    "cancer", "steroid", "steroids",
+)
+# Answer judge (src/judge.py): offline evals only, never called by the API. One JSON call per answer, its own Groq
+# quota (1,000 req/day, 8,000 tokens/min on the free tier); a daily 429 is never retried.
+JUDGE_MODEL = os.getenv("JUDGE_MODEL") or "qwen/qwen3.8-27b"
+JUDGE_BASE_URL = os.getenv("JUDGE_BASE_URL") or LLM_BASE_URL
+JUDGE_TIMEOUT = _number("JUDGE_TIMEOUT", 60, float)  # seconds per call
+JUDGE_MAX_TOKENS = 4096  # output cap: three short verdicts (+ reasoning, for reasoning models)
+JUDGE_PROMPT_VERSION = os.getenv("JUDGE_PROMPT_VERSION") or "j3"  # chosen on the build half (3 rounds)
 # Daily LLM token budget (src/budget.py): Groq usage in + out per UTC day, counted in the Qdrant collection
 # USAGE_COLLECTION. Blank = off (local dev, evals). Over it, /ask answers "daily limit" without calling the LLM.
 LLM_DAILY_TOKEN_BUDGET = _number("LLM_DAILY_TOKEN_BUDGET", None)

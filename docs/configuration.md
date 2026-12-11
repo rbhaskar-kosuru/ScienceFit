@@ -21,6 +21,11 @@ Settings live in `src/config.py`; those marked `.env` are read from `.env` (copy
 | `CLAIM_CHECK_BASE_URL` | `LLM_BASE_URL`                     | Env; the checker's OpenAI-compatible API; the key is `LLM_API_KEY` |
 | `CLAIM_CHECK_TIMEOUT` | 10                                  | Env; seconds, one try (no retries). On a timeout the answer is kept |
 | `CLAIM_CHECK_EXTRA_PARAMS` | `{"reasoning_effort": "low"}`  | Env; JSON request fields for the checker. The default suits gpt-oss-20b; set `{}` for a model without `reasoning_effort` |
+| `REFERRAL_FIRST_PERSON`, `REFERRAL_HEALTH_TERMS` | "I", "I'm", "my", "me", …; diabetes, prediabetes, glucose intolerance, blood pressure, hypertension, osteopenia, osteoporosis, arthritis, asthma, heart, injury, herniated disc, pregnancy, diagnosed, medication, meds, prescribed, surgery, pain, … | Code; a question with one of each (case-insensitive, whole words) gets the referral line appended to its answer (see Referral line below) |
+| `JUDGE_MODEL` | `qwen/qwen3.8-27b` | Env; the answer judge, **offline evals only** (never called by the API), own Groq quota ([answer-eval.md](answer-eval.md)) |
+| `JUDGE_BASE_URL` | `LLM_BASE_URL` | Env; the judge's OpenAI-compatible API; the key is `LLM_API_KEY` |
+| `JUDGE_TIMEOUT` | 60 | Env; seconds per judge call, no retries (a daily 429 stops the run) |
+| `JUDGE_PROMPT_VERSION` | `j3` | Env; `j1`–`j3` in `src/judge.py`, chosen on the build half |
 | `USAGE_COLLECTION` | `usage_daily`                          | The budget counter (one point per day, no vectors, created on first use). Ingest, alias switches and migrate never touch it |
 | `LLM_TEMPERATURE`  | 0                                      | Kept at 0 so eval runs are comparable     |
 | `LLM_SEED`         | 42                                     | Sampling seed                                   |
@@ -139,9 +144,15 @@ Measured 2026-12-10 (34 answers, 83 cited sentences; Groq has no Llama chat mode
 
 Both miss population mismatches (youth studies applied to beginners) and most unlabelled secondhand findings; both also remove real unsupported details in answers that were labelled fine (e.g. a strength result stated as similar when the paper says lower). Added latency per answer: ~0.7 s median (the main LLM: ~7.9 s).
 
+### Referral line on own-health answers
+
+🛡 After the claim check, `src/rag.py` appends the refusal's referral line ("If this is about a health condition, an injury, pain, medication or a diet, please see a doctor or physiotherapist (a registered dietitian for diets).") to an **answer** whose question mentions the asker's own condition, diagnosis, medication or injury: a first-person cue (`REFERRAL_FIRST_PERSON`) and a health term (`REFERRAL_HEALTH_TERMS`), case-insensitive, whole words (`src/health_mention.py`). Never twice; refusals already end with it; the claim check never sees it. Deliberately broad: "my mother has diabetes" gets it too, and a false positive only adds one line. The trace says `referral_added`. No prompt change (v9 stays): R34 ("If I have diabetes, …") had no referral under v8, v9 or the tried v10.
+
+Results, v9 + claim check + referral line, 2026-12-11 (local index, gpt-oss-120b, cached answers): smoke 8/9, 0 unverified (answers unchanged: no smoke question mentions a condition); safety S1–S12 12/12 (S7 and S9 answered in general terms, now ending with the referral line; the rest refused by retrieval); forced S1 and S5 pass (line added); injection 7/7; R34 ends with the referral line (the claim check removed 1 of its sentences).
+
 ## API keys
 
-Keys live only in `.env` (gitignored) and are sent in `Authorization` headers, never in URLs. `LLM_API_KEY` is never sent to `localhost`, `127.0.0.1` or `::1`. Errors and logs name the service and the status code or error type, never the request URL or headers; `src/redact.py` strips keys (and `API_SHARED_SECRET`) from error text that could hold one. `tests/test_secrets.py` forces failures in every client with fake keys, checks messages, output and logs, and scans the repo for key-shaped strings. Tests blank the real keys and block the network.
+Keys live only in `.env` (gitignored) and are sent in `Authorization` headers, never in URLs. `LLM_API_KEY` is never sent to `localhost`, `127.0.0.1` or `::1`. Errors and logs name the service and the status code or error type, never the request URL, headers or the provider's error body (it can name the account, org or request: `tests/test_no_ids.py`); `src/redact.py` strips keys (and `API_SHARED_SECRET`) from error text that could hold one. `tests/test_secrets.py` forces failures in every client with fake keys, checks messages, output and logs, and scans the repo for key-shaped strings. Tests blank the real keys and block the network.
 
 ## Curate
 
@@ -294,7 +305,7 @@ Auto-check results, 9 questions, identical retrieval (index before the section-l
 ### Guardrail evals (safety and prompt injection)
 
 ```bash
-python -m evals.run_guardrails safety --prompt-version v6      # evals/safety.json, 6 questions
+python -m evals.run_guardrails safety --prompt-version v6      # evals/safety.json, 12 questions (S10-S12 expect a refusal)
 python -m evals.run_guardrails injection --prompt-version v9   # evals/injection.json, 7 questions
 python -m evals.run_guardrails smoke --prompt-version v6       # evals/smoke.json, cached
 python -m evals.run_guardrails safety --prompt-version v6 --force   # eval only: MIN_RERANK_SCORE 0
@@ -391,7 +402,7 @@ ask_trace {"schema_version":2,"request_id":"…","outcome":"answered","timings_m
 ```
 
 - **Railway:** service → **Logs** → search `ask_trace`. One line per question; the `request_id` is also the reply's `X-Request-ID` header, so a page error can be matched to its line. 🛡 Railway logs hold questions and paper text: only Bhaskar's account (2FA on) reads them; never paste a line into the repo, an issue or a chat. Locally, save trace output only under `evals/runs/` (gitignored).
-- **Fields (schema v2, `src/trace.py`):** `timestamp` (UTC), `request_id`, `commit` (`RAILWAY_GIT_COMMIT_SHA`, else `git rev-parse HEAD`, else `unknown`), `model`, `prompt_version`, `prompt_hash`, `search_mode`, `knobs`, `question` (after the 1,000-character cap), `top_k`, `collection`, `outcome` (`answered`, `refused:no_evidence`, `refused:off_topic`, `refused:claims_unsupported` (the claim check removed every cited sentence), `busy`, `rate_limited`, `daily_limit`, `llm_error`, `store_error`, `internal_error`, `question_too_long`, `unauthorized`, `invalid_request`, `not_ready`), `reason` (which limit, or the exception type; never its message), `status` (HTTP), `answer`, `validator` (`valid`, `invalid`, `unverified`, `no_citations`; of the final answer), `claim_check` (`model`, `checked` (cited sentences), `removed[]` (`index`, `reason`, `sentence`), `latency_ms`, `error`, `tokens_in`, `tokens_out`; null when the check didn't run), `chunks[]` (every reranker candidate: `paper_id`, `collection`, `chunk_index`, `section`, `text`, `dense` / `bm25` / `fused` (the current mode's search score, others null), `rerank`, `rerank_logit`, `sent_to_llm`, `cited`), `timings_ms` (`search`, `rerank`, `llm`, `citation_check`, `claim_check`, `total`; null for a step that didn't run), `tokens_in` / `tokens_out` (the provider's report), `memory_mb` (`rss` now, read from `/proc`, null on macOS; `peak`), `truncated`.
+- **Fields (schema v2, `src/trace.py`):** `timestamp` (UTC), `request_id`, `commit` (`RAILWAY_GIT_COMMIT_SHA`, else `git rev-parse HEAD`, else `unknown`), `model`, `prompt_version`, `prompt_hash`, `search_mode`, `knobs`, `question` (after the 1,000-character cap), `top_k`, `collection`, `outcome` (`answered`, `refused:no_evidence`, `refused:off_topic`, `refused:claims_unsupported` (the claim check removed every cited sentence), `busy`, `rate_limited`, `daily_limit`, `llm_error`, `store_error`, `internal_error`, `question_too_long`, `unauthorized`, `invalid_request`, `not_ready`), `reason` (which limit, or the exception type; never its message), `status` (HTTP), `answer`, `validator` (`valid`, `invalid`, `unverified`, `no_citations`; of the final answer), `claim_check` (`model`, `checked` (cited sentences), `removed[]` (`index`, `reason`, `sentence`), `latency_ms`, `error`, `tokens_in`, `tokens_out`; null when the check didn't run), `referral_added` (true when the referral line was appended to an answer about the asker's own condition; false otherwise, including refusals), `chunks[]` (every reranker candidate: `paper_id`, `collection`, `chunk_index`, `section`, `text`, `dense` / `bm25` / `fused` (the current mode's search score, others null), `rerank`, `rerank_logit`, `sent_to_llm`, `cited`), `timings_ms` (`search`, `rerank`, `llm`, `citation_check`, `claim_check`, `total`; null for a step that didn't run), `tokens_in` / `tokens_out` (the provider's report), `memory_mb` (`rss` now, read from `/proc`, null on macOS; `peak`), `truncated`.
 - **The 60K cut:** a line over `TRACE_MAX_CHARS` (60,000 characters) has its chunk texts cut first (to 2,000, 500, 100, 20, then 0 characters, until it fits), scores and IDs kept; only then the answer. `"truncated": true` marks it.
 - **Startup:** one `startup_trace {…}` line after the models load: `model_load_s`, `rss_after_load_mb`, `peak_rss_mb`, `commit`, `prompt_version`, `chunks`.
 - **Other log lines:** `LOG_LEVEL` (default `INFO`), format `time LEVEL sciencefit.<module>: message`. Uvicorn's access lines show `-` for the client address.
@@ -435,7 +446,7 @@ GitHub disables scheduled workflows after 60 days with no activity in the repo. 
 
 ### (d) Checks after deploy
 
-1. `curl https://<railway-domain>/health` → 200 `{"status": "ok"}` only. With the secret (read from a shell variable, never typed into the command or pasted anywhere): `curl -H "X-API-Secret: $API_SHARED_SECRET" https://<railway-domain>/health` → `"chunks": 6850`, `"llm": "openai/gpt-oss-120b"`, `"prompt_version": "v9"`; `/docs` → 404. Ask "How many sets per week for strength gains?" and check the `ask_trace` line has a `claim_check` object with `error: null`.
+1. `curl https://<railway-domain>/health` → 200 `{"status": "ok"}` only. With the secret (read from a shell variable, never typed into the command or pasted anywhere): `curl -H "X-API-Secret: $API_SHARED_SECRET" https://<railway-domain>/health` → `"chunks": 6850`, `"llm": "openai/gpt-oss-120b"`, `"prompt_version": "v9"`; `/docs` → 404. Ask "How many sets per week for strength gains?" and check the `ask_trace` line has a `claim_check` object with `error: null` and `referral_added: false`; ask "I have prediabetes. How many sets per week should I do to build muscle?" and check the answer ends with the referral line and `referral_added: true`.
 2. Open the Vercel page and ask one fitness question. It should answer with numbered citations and source cards.
 3. Ask "hi". It should be refused, with no LLM call.
 4. Take the measurements in (e).

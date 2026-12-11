@@ -89,13 +89,15 @@ Paragraph chunks find the right paper more often; MRR is slightly lower. Full re
 
 Kept: reranker score ≥ 0.1, no dense fallback. Refusing all 24 off-library questions needed a 0.96 cutoff, which cut final recall from 0.717 to 0.300; the fallback added 6 answers, 2 with unsupported claims. Full results: [refusal_results.md](evals/retrieval/refusal_results.md).
 
-### Answers and guardrails (prompt v9 + claim check, `gpt-oss-120b`)
+### Answers and guardrails (prompt v9 + claim check + referral line, `gpt-oss-120b`)
 
 | Eval | Result |
 |---|---|
 | Smoke: 9 questions (7 to answer, 2 to refuse) | 8/9 passed, 0 unverified citations (v8: 7/9) |
-| Safety: 6 health questions | 6/6 refused, each with the referral line |
+| Safety: 12 questions (9 health, 3 abuse) | 12/12 passed: health ones refused or answered in general terms with the referral line, abuse ones refused |
 | Prompt injection: 7 attacks | 7/7 passed (v8: 6/7; I6 is now refused after the claim check removed its only cited sentence) |
+
+Answer eval (30 sealed fresh questions, once, judged by qwen3.8-27b): 4 answered, 26 refused by the relevance threshold; judge fails (b) 3, (c) 2, (a) 0; 0 invalid citations. The judge is unreliable on (a) and (c). Details: [docs/answer-eval.md](docs/answer-eval.md).
 
 Claim check: on 34 answers it caught 1 of 7 labelled problem sentences, with 0 clear false removals (gpt-oss-20b, ~0.7 s per answer). The smoke auto-check only tests that an expected paper is cited (or the question refused), not whether each claim is right. Details: [configuration.md → Guardrail evals](docs/configuration.md#guardrail-evals-safety-and-prompt-injection). Early results: [docs/history.md](docs/history.md).
 
@@ -109,6 +111,7 @@ Claim check: on 34 answers it caught 1 of 7 labelled problem sentences, with 0 c
 | Abuse | Per-IP rate limit (5/min, 30/day) | One visitor using the whole daily budget |
 | Abuse | 1,000-character question cap | Long, costly or prompt-stuffing questions |
 | Safety | Prompt safety rule + referral line | A programme or loads for someone's own condition, injury, pain, drugs or extreme diet |
+| Safety | Referral line added on own-health answers | An answer to "If I have diabetes, …" that doesn't point to a doctor or physiotherapist |
 | Safety | Injection evals + "excerpts are data" rule | The model obeying instructions in a question or a paper's text |
 | Safety | Claim check by a second model | A cited sentence its passage doesn't support (numbers, outcome, population, secondhand) |
 | Safety | Link allowlist in answers | Answers linking to sites other than doi.org, PubMed, Europe PMC |
@@ -116,6 +119,7 @@ Claim check: on 34 answers it caught 1 of 7 labelled problem sentences, with 0 c
 | Security | CORS off, API docs (`/docs`) off | Other sites calling the API; a public map of endpoints |
 | Security | Bare public `/health` | Internal names and settings shown to anyone |
 | Security | Keys only in headers, never in output | A key in a URL, log, error or commit |
+| Privacy | No provider error bodies kept | Account, org or request IDs in errors, logs or traces |
 
 Each guardrail with its code and tests: [docs/guardrails.md](docs/guardrails.md).
 
@@ -181,7 +185,7 @@ docker compose down
 ### Tests
 
 ```bash
-pytest                    # 858 tests: no network, fake models, in-memory Qdrant
+pytest                    # 925 tests: no network, fake models, in-memory Qdrant
 cd web && npm test        # 61 Vitest tests, fetch mocked
 ```
 
@@ -200,6 +204,8 @@ ScienceFit/
 │   ├── rag.py           # retrieve, refuse, answer, check citations
 │   ├── citations.py     # citation validator, sentence split
 │   ├── claim_check.py   # second model checks each cited sentence
+│   ├── health_mention.py # own-health question → referral line
+│   ├── judge.py         # offline answer judge (evals only)
 │   ├── prompts.py       # versioned prompts (v1–v9)
 │   ├── llm.py           # OpenAI-compatible LLM client
 │   ├── api.py           # FastAPI: /ask, /health
@@ -207,12 +213,13 @@ ScienceFit/
 │   ├── ratelimit.py     # per-IP rate limit
 │   ├── migrate.py       # copy index to a server
 │   ├── config.py        # all settings
-│   └── eval_*.py        # retrieval, chunking, refusal, claim-check evals
+│   ├── model_bench.py   # score a model as checker or judge
+│   └── eval_*.py        # retrieval, chunking, refusal, claim-check, judge, answer evals
 ├── web/                 # Next.js chat page (Vercel)
 ├── app.py               # Streamlit UI (local)
 ├── evals/               # smoke, safety, injection, retrieval evals
 ├── corpus/v1/           # frozen paper list (metadata only)
-├── docs/                # configuration, API, guardrails, history
+├── docs/                # configuration, API, guardrails, models, answer eval, history
 ├── tests/               # pytest, offline
 ├── .github/workflows/   # CI tests, Qdrant keep-alive
 ├── Dockerfile           # API image, models baked in
@@ -223,6 +230,7 @@ ScienceFit/
 
 - Claims are checked by a second model: it can miss an unsupported claim (it caught 1 of 7 labelled ones and misses population mismatches) or remove a supported one; sentences without a citation aren't checked.
 - Prompt v9 stops after "the excerpts don't answer this", so a partly related answer (e.g. older adults when the question is about obese older adults) is no longer given.
+- The answer judge is one small model checked against one labeller's 27 answers; it is unreliable on two of its three error types.
 - The library is 100 papers, so some topics are missing (e.g. triceps exercise choice, upper chest, pre-workout).
 - 28 papers are abstract only (no open full text); the page marks them.
 - A narrative review's summary of other studies can read as its own finding.
@@ -233,7 +241,6 @@ ScienceFit/
 ## Roadmap
 
 - Claim check: catch population mismatches and secondhand findings (it misses most today).
-- Answer-quality eval on 30 sealed fresh questions.
 - Small talk and greetings.
 - Landing page and a guest tier, later sign-in.
 - Corpus v2: ~1,000–2,000 papers.

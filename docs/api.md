@@ -55,7 +55,7 @@ curl -X POST http://localhost:8000/ask \
 
 The success body is typed (Pydantic `AskResponse` / `Source` / `Chunk`, the `response_model`); fields a paper doesn't have are left out, not sent as `null`.
 
-**Errors.** Every error body is fixed text: never a stack trace, key, URL or the provider's own message. Failures (502/503/500 below) are logged server-side as one ERROR line with the exception type and its redacted message (URLs masked). Every outcome also writes one `ask_trace` line (the exception type only, never its message).
+**Errors.** Every error body is fixed text: never a stack trace, key, URL or the provider's own message. Failures (502/503/500 below) are logged server-side as one ERROR line with the exception type and its redacted message (URLs masked); an LLM or Qdrant-server error's message is only the service, the HTTP status (or "timeout") and, for 401/403, a hint to check the key: never the provider's error body, which can name the account or the request. Every outcome also writes one `ask_trace` line (the exception type only, never its message).
 
 | Status | When | Body | Web page retries? |
 |---|---|---|---|

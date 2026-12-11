@@ -14,7 +14,7 @@ from datetime import date
 from pathlib import Path
 
 from . import config
-from .llm import LLMClient, LLMError
+from .llm import LLMClient, LLMError, LLMQuotaError
 from .redact import redact
 
 DAILY_BUDGET = 190_000  # Groq free tier is 200K/day; leaves room for the day's other calls
@@ -66,7 +66,7 @@ def ask_patiently(client: LLMClient, row: dict, labels: dict, waits: int = 10, s
         try:
             return ask(client, row, labels)
         except LLMError as e:
-            if "HTTP 429" not in str(e) or "per day" in str(e) or attempt == waits:
+            if e.status != 429 or isinstance(e, LLMQuotaError) or attempt == waits:
                 raise
             sleep(30)
 

@@ -4,6 +4,7 @@
     python -m src.eval_claim_check compare --traces <baseline.jsonl> --models M1,M2  # checkers on those answers
     python -m src.eval_claim_check score --compare <compare.jsonl>                    # catches / false removals
     python -m src.eval_claim_check answer --prompt-version v9 --checker M1           # after: v9 + check
+    python -m src.eval_claim_check answer --prompt-version v9 --checker M1 --only R34   # selected questions only
 
 Question set: the 27 answered error-analysis questions (labels from evals/runs/error_analysis_review.md) and the
 smoke set (Q1 is the live Schoenfeld question). Production retrieval settings, local Qdrant only. Every LLM call is
@@ -153,11 +154,11 @@ def answer_row(run: Runner, q: dict, version: str) -> dict:
             "refusal_stage": rec.refused, "raw_answer": run.raw.get("answer"), "answer": res["answer"],
             "cited": [s["paper_id"] for s in res["sources"] if s["cited"]],
             "sources": [s["paper_id"] for s in res["sources"]], "unverified": res["unverified_citations"],
-            "claim_check": rec.claim_check, "hits": [hit_row(h) for h in rec.hits], "latency_ms": rec.steps,
+            "claim_check": rec.claim_check, "referral_added": rec.referral_added, "hits": [hit_row(h) for h in rec.hits], "latency_ms": rec.steps,
             "total_ms": round((time.perf_counter() - t0) * 1000, 1), "commit": tr.commit_sha()}
 
 
-def cmd_answer(version: str, checker_model: str | None, out: Path) -> None:
+def cmd_answer(version: str, checker_model: str | None, out: Path, only: set[str] | None = None) -> None:
     from .eval_questions import QuotaSpent
     check_settings()
     run = make_runner(version, checker_model)
@@ -165,7 +166,7 @@ def cmd_answer(version: str, checker_model: str | None, out: Path) -> None:
     config.CLAIM_CHECK_ENABLED = checker_model is not None
     rows = []
     try:
-        for q in c0_questions() + smoke_questions():
+        for q in [q for q in c0_questions() + smoke_questions() if not only or q["id"] in only]:
             try:
                 rows.append(answer_row(run, q, version))
             except QuotaSpent as e:
@@ -202,8 +203,9 @@ def compare_row(row: dict, model: str, checker: CachedChecker) -> dict:
             "usage": checker.last_usage, "cached": checker.cached}
 
 
-def checked_rows(model: str, rows: list[dict]) -> list[dict]:
-    """One compare row per answer; a per-minute 429 waits and retries, a daily quota stops this model."""
+def checked_rows(model: str, rows: list[dict]) -> tuple[list[dict], CachedChecker]:
+    """One compare row per answer, and the checker (its real calls and limit headers); a per-minute 429 waits and
+    retries, a daily quota stops this model."""
     checker = CachedChecker(model, timeout=MEASURE_TIMEOUT)
     out = []
     for row in rows:
@@ -220,14 +222,14 @@ def checked_rows(model: str, rows: list[dict]) -> list[dict]:
         print(f"{model:<26} {row['id']:<6} checked {res['checked']} removed {len(res['removed'])} "
               f"{res['latency_ms']} ms {res['error'] or ''}")
     print(f"{model}: real calls {checker.calls}; rate-limit headers {checker.limits}")
-    return out
+    return out, checker
 
 
 def cmd_compare(traces: Path, models: list[str], out: Path) -> None:
     rows = [r for r in tr.read_traces(traces) if not r["refused"]]
     result = []
     for model in models:
-        result += checked_rows(model, rows)
+        result += checked_rows(model, rows)[0]
     tr.write_traces(out, result)
     print(f"written: {out}")
 
@@ -275,10 +277,13 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--models", default=",".join(MODEL_PARAMS))
     ap.add_argument("--compare", type=Path)
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--only", help="answer: comma-separated question ids, e.g. R34")
     args = ap.parse_args(argv)
     if args.step == "answer":
+        only = {i.strip() for i in args.only.split(",") if i.strip()} if args.only else None
         tag = f"{args.prompt_version}_check" if args.checker else f"{args.prompt_version}_baseline"
-        cmd_answer(args.prompt_version, args.checker, args.out or RUNS / f"claimcheck_{tag}_{today()}.jsonl")
+        tag += "_" + "_".join(sorted(only)) if only else ""
+        cmd_answer(args.prompt_version, args.checker, args.out or RUNS / f"claimcheck_{tag}_{today()}.jsonl", only)
     elif args.step == "compare":
         models = [m.strip() for m in args.models.split(",") if m.strip()]
         cmd_compare(args.traces, models, args.out or RUNS / f"claimcheck_compare_{today()}.jsonl")
