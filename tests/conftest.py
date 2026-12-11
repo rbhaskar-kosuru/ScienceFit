@@ -11,7 +11,8 @@ BLANKED = ("LLM_BASE_URL", "LLM_MODEL", "LLM_PROMPT_VERSION", "LLM_API_KEY", "LL
            "LLM_MAX_TOKENS", "LLM_DAILY_TOKEN_BUDGET", "PORT", "DESIGN_LLM_TIEBREAK", "API_DOCS",
            "RATE_LIMIT_PER_MINUTE", "RATE_LIMIT_PER_DAY", "TRUST_FORWARDED_FOR", "RAILWAY_ENVIRONMENT_NAME",
            "LOG_LEVEL", "RAILWAY_GIT_COMMIT_SHA", "CLAIM_CHECK_ENABLED", "CLAIM_CHECK_MODEL", "CLAIM_CHECK_BASE_URL",
-           "CLAIM_CHECK_TIMEOUT")
+           "CLAIM_CHECK_TIMEOUT", "REWRITE_ENABLED", "REWRITE_MODEL", "REWRITE_BASE_URL", "REWRITE_TIMEOUT",
+           "REWRITE_EXTRA_PARAMS")
 for name in BLANKED:
     os.environ[name] = ""
 
@@ -63,6 +64,13 @@ def no_claim_check(monkeypatch):
     turns it on with a fake checker."""
     from src import config
     monkeypatch.setattr(config, "CLAIM_CHECK_ENABLED", False)
+
+
+@pytest.fixture(autouse=True)
+def no_rewrite(monkeypatch):
+    """The question rewrite would call a real model: off here; tests/test_rewrite.py turns it on with a fake."""
+    from src import config
+    monkeypatch.setattr(config, "REWRITE_ENABLED", False)
 
 
 @pytest.fixture(autouse=True)
