@@ -6,7 +6,6 @@ from urllib.parse import urlsplit
 import requests
 
 from . import config, logs
-from .redact import redact
 
 log = logs.get("llm")
 
@@ -17,7 +16,11 @@ THINK_START = re.compile(r"<think>.*$", re.S | re.I)  # never closed: the output
 
 
 class LLMError(RuntimeError):
-    """Never carries request headers or the API key."""
+    """Exception type + HTTP status (+ "timeout") only: never the provider's error body (it can name the account or
+    the request), request headers or the API key. `status` is the HTTP status, if there was a reply."""
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class LLMQuotaError(LLMError):
@@ -73,7 +76,7 @@ class LLMClient:
             try:
                 r = requests.post(self.url, json=payload, headers=headers, timeout=timeout, allow_redirects=False)
             except (requests.RequestException, ValueError) as e:  # only the type: the exception holds the request
-                raise LLMError(f"LLM {self.model}: request failed ({type(e).__name__})") from None
+                raise LLMError(f"LLM {self.model}: request failed ({failure_name(e)})") from None
             self.last_limits = rate_limits(r)
             if r.status_code == 200:
                 try:
@@ -82,19 +85,21 @@ class LLMClient:
                     raise LLMError(f"LLM {self.model}: response is not JSON") from None
             delay = retry_delay(r, attempt)
             if r.status_code == 429 and delay > config.LLM_MAX_RETRY_WAIT:
-                raise LLMQuotaError(f"LLM {self.model}: HTTP 429, daily quota (retry after {delay:.0f}s)")
+                raise LLMQuotaError(f"LLM {self.model}: HTTP 429, daily quota (retry after {delay:.0f}s)", 429)
             retryable = r.status_code == 429 or r.status_code >= 500
             if not retryable or attempt == retries or delay > config.LLM_MAX_RETRY_WAIT:
-                raise LLMError(f"LLM {self.model}: HTTP {r.status_code}{self._detail(r)}")
+                raise LLMError(f"LLM {self.model}: HTTP {r.status_code}{auth_hint(r.status_code)}", r.status_code)
             log.warning("LLM HTTP %s, retry %d/%d in %.1fs", r.status_code, attempt + 1, retries, delay)
             self._sleep(delay)
 
-    def _detail(self, r: requests.Response) -> str:
-        """Provider's error text, key redacted. Dropped for auth errors, where some providers echo part of the key."""
-        if r.status_code in (401, 403):
-            return " (check LLM_API_KEY)"
-        text = redact(r.text, self._api_key)
-        return f": {text[:300]}" if text else ""
+
+def auth_hint(status: int) -> str:
+    return " (check LLM_API_KEY)" if status in (401, 403) else ""
+
+
+def failure_name(e: Exception) -> str:
+    """A failed request: its type, plus "timeout" for a timeout. Never its message: it holds the URL."""
+    return f"{type(e).__name__}, timeout" if isinstance(e, requests.Timeout) else type(e).__name__
 
 
 def rate_limits(r: requests.Response) -> dict:

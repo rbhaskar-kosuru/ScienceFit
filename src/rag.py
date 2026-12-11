@@ -6,6 +6,7 @@ import argparse
 from . import config, llm, logs
 from .citations import PAPER_ID, validate_citations
 from .claim_check import ClaimChecker
+from .health_mention import mentions_own_health, with_referral
 from .ingest import contextual_header
 from .store import VectorStore
 from .prompts import get_prompt
@@ -62,9 +63,19 @@ class RAG:
             answer, before = checked.answer, cited
             cited, unverified = validate_citations(answer, allowed)
             rec.validator = validator_result(cited, unverified)
-            return response(answer, sources=pruned(sources(hits, cited), before), unverified=unverified)
+            return response(self._referred(question, answer, rec), sources=pruned(sources(hits, cited), before),
+                            unverified=unverified)
         log.debug("answered: %d hits, %d cited, %d unverified", len(hits), len(cited), len(unverified))
-        return response(answer, sources=sources(hits, cited), unverified=unverified)
+        return response(self._referred(question, answer, rec), sources=sources(hits, cited), unverified=unverified)
+
+    @staticmethod
+    def _referred(question: str, answer: str, rec: AskRecord) -> str:
+        """An answer to a question about the asker's own condition, medication or injury ends with the referral
+        line (added once, after the claim check, so the check never removes it). Refusals already carry it."""
+        if not mentions_own_health(question):
+            return answer
+        answer, rec.referral_added = with_referral(answer, REFERRAL)
+        return answer
 
     def _check_claims(self, question: str, answer: str, hits: list[dict], rec: AskRecord):
         """The claim check (src/claim_check.py) when CLAIM_CHECK_ENABLED, else None. It never raises: a failed

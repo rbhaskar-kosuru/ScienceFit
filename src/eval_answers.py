@@ -3,11 +3,13 @@
     python -m src.eval_answers reach    # no LLM: which questions reach the LLM, final list -> evals/runs/
     python -m src.eval_answers run      # one cached, token-logged LLM pass: traces + review file
     python -m src.eval_answers labels   # read the review's Label: lines back into the traces
+    python -m src.eval_answers fresh --read-sealed   # J3, once: the 30 sealed questions (src/eval_fresh.py)
 
 Production settings only (the .env LLM and prompt, config defaults): `run` and `reach` stop if they differ.
 Every LLM call is cached (a rerun costs no tokens) and each real call's tokens go to TOKEN_LOG. Traces, review and
 the cache hold paper text, so they live in evals/runs/ (gitignored). Paths under evals/answer/ (the sealed fresh set)
-are refused for every read and write.
+are refused for every read and write, except the `fresh` step's two reads (questions, README hash) with
+--read-sealed.
 """
 import argparse
 import json
@@ -25,6 +27,8 @@ from .eval_refusal import refusal_set
 from .eval_v2 import REAL_V2
 
 SEALED = config.ROOT / "evals" / "answer"
+FRESH = SEALED / "fresh_questions.jsonl"
+SEALED_README = SEALED / "README.md"
 RUNS = er.RUNS_DIR
 PLAN = RUNS / "error_analysis_plan.json"
 REACH_REPORT = RUNS / "error_analysis_reach.txt"
@@ -54,6 +58,13 @@ def guard(path: Path) -> Path:
     if resolved == sealed or sealed in resolved.parents:
         raise SealedPath(f"refused: {path} is under evals/answer/ (sealed fresh set)")
     return Path(path)
+
+
+def read_sealed(path: Path, allowed: bool) -> str:
+    """The one way to read under evals/answer/: only with --read-sealed (the `fresh` step), reads only."""
+    if not allowed:
+        raise SealedPath(f"refused: {path} is under evals/answer/; the fresh step needs --read-sealed")
+    return Path(path).read_text(encoding="utf-8")
 
 
 @dataclass
@@ -301,9 +312,18 @@ def cmd_labels(review_path: Path, traces_path: Path) -> None:
     print(f"labels read: {n} of {len(traces)} traces")
 
 
+def cmd_fresh(allowed: bool, force: bool = False) -> None:
+    """J3: hash check first (hard stop on a mismatch), then one run (src/eval_fresh.py)."""
+    from .eval_fresh import questions_checked, run
+    questions = questions_checked(read_sealed(FRESH, allowed), read_sealed(SEALED_README, allowed))
+    run(questions, force=force)
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Answer error analysis (reach: no LLM; run: cached LLM pass).")
-    ap.add_argument("step", choices=["reach", "run", "labels"])
+    ap.add_argument("step", choices=["reach", "run", "labels", "fresh"])
+    ap.add_argument("--read-sealed", action="store_true", help="fresh: allow reading evals/answer/ (J3, once)")
+    ap.add_argument("--force", action="store_true", help="fresh: rerun although it ran once (Bhaskar only)")
     ap.add_argument("--plan", type=Path, default=PLAN)
     ap.add_argument("--traces", type=Path, default=TRACES)
     ap.add_argument("--review", type=Path, default=REVIEW)
@@ -314,6 +334,8 @@ def main(argv: list[str] | None = None) -> None:
         cmd_reach(args.plan, REACH_REPORT)
     elif args.step == "run":
         cmd_run(args.plan, args.traces, args.review)
+    elif args.step == "fresh":
+        cmd_fresh(args.read_sealed, args.force)
     else:
         cmd_labels(args.review, args.traces)
 

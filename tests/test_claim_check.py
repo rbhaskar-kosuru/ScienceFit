@@ -16,6 +16,7 @@ from src.rag import NO_EVIDENCE, RAG
 from tests.test_pipeline import FakeReranker, FakeStore, hit
 
 V8_SHA256 = "dbe426a9f1bcc73b47fbd7eee1cd8edb6db491807b2eb081ca78e58d706f8196"  # v8 as merged in PR #32; never edit it
+V9_SHA256 = "d0c573077bfeaaa0e3df9bbf35d484c898187f49d2227a614b0513e0eace00af"
 SECRET = "test-shared-secret-claims"
 ANSWER = ("Three sets help [a_2020]. Additionally, more sets help more [b_2021]. "
           "The excerpts don't cover women. Five sets are best [a_2020].")
@@ -118,7 +119,7 @@ def test_off_by_config_no_call(monkeypatch):
 # --- fail open ---
 
 @pytest.mark.parametrize("checker, error", [
-    (FakeChecker(error=llm.LLMError("LLM m: HTTP 500: {\"org\": \"org_secret_id\"}")), "LLMError: HTTP 500"),
+    (FakeChecker(error=llm.LLMError("LLM m: HTTP 500: {\"org\": \"org_fake_secret\"}")), "LLMError: HTTP 500"),
     (FakeChecker(error=llm.LLMQuotaError("LLM m: HTTP 429, daily quota (retry after 900s)")),
      "LLMQuotaError: HTTP 429"),
     (FakeChecker(error=llm.LLMError("LLM m: request failed (ReadTimeout)")), "LLMError: timeout"),
@@ -130,7 +131,7 @@ def test_a_checker_failure_keeps_the_answer_and_marks_the_trace(checking, caplog
     res = make_rag(checker).ask("How many sets?", record=rec)
     assert res["answer"] == ANSWER and not res["refused"]
     assert rec.claim_check["error"] == error and rec.claim_check["removed"] == []
-    assert "claim check failed, answer kept" in caplog.text and "org_secret_id" not in caplog.text
+    assert "claim check failed, answer kept" in caplog.text and "org_fake_secret" not in caplog.text
 
 
 def test_the_checker_client_has_its_own_model_short_timeout_no_retries_and_json(monkeypatch):
@@ -187,6 +188,10 @@ def test_config_defaults(monkeypatch):
 
 def test_v8_is_unchanged():
     assert hashlib.sha256(get_prompt("v8").system.encode()).hexdigest() == V8_SHA256
+
+
+def test_v9_is_unchanged():
+    assert hashlib.sha256(get_prompt("v9").system.encode()).hexdigest() == V9_SHA256
 
 
 def test_v9_is_v8_with_rule_6_replaced_and_rule_10_added():

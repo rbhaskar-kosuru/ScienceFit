@@ -39,11 +39,23 @@ def point_id(paper_id: str, index: int) -> str:
 
 
 def _fail(what: str, e: Exception) -> StoreError:
-    """Service, operation and error type; the message without keys, URLs or local paths."""
+    """Service, operation and error type. A Qdrant server's reply: + HTTP status (or "timeout") only, never its
+    body. Local mode: + the message without keys, URLs or local paths (no provider is involved)."""
     hint = f"; {LOCKED_HINT}" if "already accessed" in str(e) else ""
+    detail = server_detail(e) if config.QDRANT_URL else local_detail(e)
+    return StoreError(f"Qdrant: {what} failed ({type(e).__name__}{detail}){hint}")
+
+
+def server_detail(e: Exception) -> str:
+    status = getattr(e, "status_code", None)
+    if status is not None:
+        return f": HTTP {status}"
+    return ": timeout" if "timeout" in type(e).__name__.lower() else ""
+
+
+def local_detail(e: Exception) -> str:
     detail = URL.sub("<url>", redact(e, config.QDRANT_API_KEY))
-    detail = detail.replace(str(config.QDRANT_DIR), "<QDRANT_DIR>")[:300]
-    return StoreError(f"Qdrant: {what} failed ({type(e).__name__}: {detail}){hint}")
+    return ": " + detail.replace(str(config.QDRANT_DIR), "<QDRANT_DIR>")[:300]
 
 
 def guarded(what: str):

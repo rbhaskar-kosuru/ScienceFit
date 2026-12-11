@@ -246,11 +246,11 @@ def test_labeller_waits_out_per_minute_limits_but_stops_on_the_daily_one():
     from evals.gate_label import ask_patiently, over_budget, DAILY_BUDGET
     row, ok = {"title": "T", "text": "T abstract"}, '{"label": "in", "population": "adult", "reason": "r"}'
     labels, slept = {"tokens_used": 0}, []
-    minute = llm.LLMError("LLM m: HTTP 429: Rate limit reached on tokens per minute (TPM)")
+    minute = llm.LLMError("LLM m: HTTP 429", 429)
     assert ask_patiently(FakeLLM([minute, ok]), row, labels, sleep=slept.append)["label"] == "in"
     assert slept == [30] and labels["tokens_used"] == 100
-    day = llm.LLMError("LLM m: HTTP 429: Rate limit reached on tokens per day (TPD)")
-    with pytest.raises(llm.LLMError):
+    day = llm.LLMQuotaError("LLM m: HTTP 429, daily quota (retry after 3600s)", 429)
+    with pytest.raises(llm.LLMQuotaError):
         ask_patiently(FakeLLM([day]), row, labels, sleep=slept.append)
     from datetime import date
     assert not over_budget(labels) and over_budget({"tokens_by_day": {str(date.today()): DAILY_BUDGET}})

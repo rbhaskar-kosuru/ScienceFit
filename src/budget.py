@@ -19,8 +19,7 @@ from typing import Callable
 
 from . import config, logs
 from .llm import LLMClient
-from .redact import redact
-from .store import URL, StoreError
+from .store import StoreError
 
 DAILY_LIMIT_TEXT = "Daily limit reached. Try again tomorrow."
 CHARS_PER_TOKEN = 3  # conservative: English runs ~4 characters per token, so the estimate is high, not low
@@ -64,8 +63,11 @@ def estimate_tokens(system: str, prompt: str) -> int:
 
 
 def _safe_detail(e: Exception) -> str:
-    """Exception type and redacted message only: Qdrant client errors can hold the request URL."""
-    return f"{type(e).__name__}: {URL.sub('<url>', redact(e, config.QDRANT_API_KEY))[:200]}"
+    """Exception type + HTTP status (or "timeout") only: a Qdrant reply's body or the request URL never."""
+    status = getattr(e, "status_code", None)
+    if status is not None:
+        return f"{type(e).__name__}: HTTP {status}"
+    return f"{type(e).__name__}: timeout" if "timeout" in type(e).__name__.lower() else type(e).__name__
 
 
 class DailyBudget:
