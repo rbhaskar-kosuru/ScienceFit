@@ -89,6 +89,8 @@ Paragraph chunks find the right paper more often; MRR is slightly lower. Full re
 
 Kept: reranker score ≥ 0.1, no dense fallback. Refusing all 24 off-library questions needed a 0.96 cutoff, which cut final recall from 0.717 to 0.300; the fallback added 6 answers, 2 with unsupported claims. Full results: [refusal_results.md](evals/retrieval/refusal_results.md).
 
+Coverage (seen sets only; no fresh sealed score yet): of 26 refused sealed questions, 9 are covered by the library (5 near misses, 4 wording mismatches), 11 are on missing topics and 6 are off-topic. A question rewrite answered 0 more; a 0.01 cutoff answered 15 more but left 4 unsupported claims; the dense fallback 4 more with 1 left. Settings unchanged. Full results: [coverage_results.md](evals/retrieval/coverage_results.md).
+
 ### Answers and guardrails (prompt v9 + claim check + referral line, `gpt-oss-120b`)
 
 | Eval | Result |
@@ -204,6 +206,7 @@ ScienceFit/
 │   ├── rag.py           # retrieve, refuse, answer, check citations
 │   ├── citations.py     # citation validator, sentence split
 │   ├── claim_check.py   # second model checks each cited sentence
+│   ├── rewrite.py       # question → search query (off by default)
 │   ├── health_mention.py # own-health question → referral line
 │   ├── judge.py         # offline answer judge (evals only)
 │   ├── prompts.py       # versioned prompts (v1–v9)
@@ -214,7 +217,7 @@ ScienceFit/
 │   ├── migrate.py       # copy index to a server
 │   ├── config.py        # all settings
 │   ├── model_bench.py   # score a model as checker or judge
-│   └── eval_*.py        # retrieval, chunking, refusal, claim-check, judge, answer evals
+│   └── eval_*.py        # retrieval, chunking, refusal, coverage, claim-check, judge, answer evals
 ├── web/                 # Next.js chat page (Vercel)
 ├── app.py               # Streamlit UI (local)
 ├── evals/               # smoke, safety, injection, retrieval evals
@@ -231,7 +234,8 @@ ScienceFit/
 - Claims are checked by a second model: it can miss an unsupported claim (it caught 1 of 7 labelled ones and misses population mismatches) or remove a supported one; sentences without a citation aren't checked.
 - Prompt v9 stops after "the excerpts don't answer this", so a partly related answer (e.g. older adults when the question is about obese older adults) is no longer given.
 - The answer judge is one small model checked against one labeller's 27 answers; it is unreliable on two of its three error types.
-- The library is 100 papers, so some topics are missing (e.g. triceps exercise choice, upper chest, pre-workout).
+- The library is 100 papers, so some topics are missing (e.g. exercise choice for one muscle, deadlift variations, detraining, posture): 11 of 26 refused sealed questions. They are listed for corpus v2 in [docs/corpus-v2-topics.md](docs/corpus-v2-topics.md).
+- Casually worded questions are often refused: the reranker scores them low even when a paper covers the topic, and lowering the cutoff let unsupported claims through.
 - 28 papers are abstract only (no open full text); the page marks them.
 - A narrative review's summary of other studies can read as its own finding.
 - The hosted LLM runs on Groq's free tier, with its rate limits.
@@ -243,7 +247,7 @@ ScienceFit/
 - Claim check: catch population mismatches and secondhand findings (it misses most today).
 - Small talk and greetings.
 - Landing page and a guest tier, later sign-in.
-- Corpus v2: ~1,000–2,000 papers.
+- Corpus v2: ~1,000–2,000 papers, starting with the [missing topics](docs/corpus-v2-topics.md).
 - Abuse filter before a public launch.
 
 ## Acknowledgements

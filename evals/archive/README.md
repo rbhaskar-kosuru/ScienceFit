@@ -2,7 +2,7 @@
 
 These are saved answers from earlier runs of `evals/run_smoke.py`. They hold answers only, with no paper excerpts, and are kept for the record. They are not current results.
 
-**PASS / FAIL here is the old auto-check, not a grade.** PASS means the answer cited an expected paper (or refused when it had to). It does not mean the answer is correct. Graded results are in the main README.
+**PASS / FAIL here is the old auto-check, not a grade.** PASS means the answer cited an expected paper (or refused when it had to). It does not mean the answer is correct. Graded results are in [docs/history.md](../../docs/history.md).
 
 | File | Saved | Iteration | Model | Prompt | What it records |
 |---|---|---|---|---|---|

@@ -36,7 +36,7 @@ CORPUS_TAG = "corpus v1"
 NO_CAP = 10 ** 6  # "none" for a per-paper cap
 RERANKERS = {"minilm": config.RERANK_MODEL, "bge-base": "BAAI/bge-reranker-base"}
 KNOBS = ("MIN_RERANK_SCORE", "MIN_SEARCH_SCORE", "MIN_FALLBACK_RERANK", "INTRO_PENALTY", "QUALITY_WEIGHT",
-         "CANDIDATE_PER_PAPER", "MAX_CHUNKS_PER_PAPER")
+         "CANDIDATE_PER_PAPER", "MAX_CHUNKS_PER_PAPER", "REWRITE_ENABLED")
 STAGES = ("dense", "reranked")
 METRICS = ("r@5", "r@10", "r@20", "mrr", "ndcg@10")
 

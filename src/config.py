@@ -83,6 +83,20 @@ try:
     CLAIM_CHECK_EXTRA_PARAMS = json.loads(os.getenv("CLAIM_CHECK_EXTRA_PARAMS") or '{"reasoning_effort": "low"}')
 except ValueError:
     raise ValueError("CLAIM_CHECK_EXTRA_PARAMS in .env is not valid JSON") from None
+# Question rewrite (src/rewrite.py): when the question finds nothing above MIN_RERANK_SCORE, one call to a small model
+# turns it into a short academic search query; both are searched, the candidates merged and reranked against the
+# ORIGINAL question (same cutoff and caps). Same key as the LLM, its own model and quota (not in the daily budget).
+# Fails open: on an error, timeout or quota, the original question's result stands. Default chosen in fix/coverage.
+REWRITE_ENABLED = (os.getenv("REWRITE_ENABLED") or "false").strip().lower() == "true"
+REWRITE_MODEL = os.getenv("REWRITE_MODEL") or "openai/gpt-oss-20b"
+REWRITE_BASE_URL = os.getenv("REWRITE_BASE_URL") or LLM_BASE_URL
+REWRITE_TIMEOUT = _number("REWRITE_TIMEOUT", 5, float)  # seconds, one try (no retries)
+REWRITE_MAX_TOKENS = 512   # output cap: one short line (+ reasoning, for reasoning models)
+REWRITE_MAX_CHARS = 200    # a longer reply is cut: it is a search query, not prose
+try:
+    REWRITE_EXTRA_PARAMS = json.loads(os.getenv("REWRITE_EXTRA_PARAMS") or '{"reasoning_effort": "low"}')
+except ValueError:
+    raise ValueError("REWRITE_EXTRA_PARAMS in .env is not valid JSON") from None
 # Referral line on answers (src/health_mention.py): a question with a first-person cue and one of these terms gets the
 # refusal's referral line appended to its answer (R34). Case-insensitive, whole words; a false positive only adds a line.
 REFERRAL_FIRST_PERSON = ("i", "i'm", "im", "i've", "i'd", "me", "my", "mine", "myself")

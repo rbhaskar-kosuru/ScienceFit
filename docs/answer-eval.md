@@ -23,7 +23,7 @@ Alongside the judge, each run also counts: answered or refused, claim-check remo
 | Seen | 27 answers Bhaskar labelled (`gpt-oss-120b`, prompt v2, error analysis) | Judge tuning and scoring |
 | Build half | 14 of the seen answers (stratified by type, seed 13; ids in `evals/answer/judge_split.json`) | Judge prompt tuning, 3 rounds at most |
 | Locked half | The other 13 | Scored once (marker in `evals/runs/once/`) |
-| Sealed | Bhaskar's 30 fresh questions (`evals/answer/`, SHA-256 checked first) | Answered and judged once, with production settings |
+| Sealed | Bhaskar's 30 fresh questions (`evals/answer/`, SHA-256 checked first) | Answered and judged once, with production settings. **Seen since Dec 11:** `fix/coverage` re-retrieved the 26 refused ones (Bhaskar's yes) |
 
 Labels are never changed. The table below maps each label to types; "okay" and "good" count as fine:
 
@@ -69,12 +69,24 @@ v9 + claim check + referral line, production settings, local index:
 | Seen 27 | 27 / 0 | 12 / 15 *(judge unreliable)* | 22 / 5 | 25 / 2 *(judge unreliable)* | not run (v2 answers) | not run | 0 |
 
 On the sealed questions:
-- **Refusals:** all 26 came from the relevance threshold (`MIN_RERANK_SCORE` 0.1; nothing was close enough). That is far more than on the tuning questions. It is the main finding: either the library lacks these topics, or the threshold is too strict for casual wording. Re-checking would mean running the sealed questions again, so it waits for Bhaskar.
+- **Refusals:** all 26 came from the relevance threshold (`MIN_RERANK_SCORE` 0.1; nothing was close enough). That is far more than on the tuning questions.
 - **Pass target:** none yet. This run is the baseline.
+
+## Coverage (2026-12-11, `fix/coverage`; seen sets only)
+
+The 26 refusals were diagnosed with the reranker only, so **the sealed 30 are now seen and there is no fresh sealed score yet** (no new sealed questions this round, Bhaskar's choice). Buckets, by hand ([`coverage_results.md`](../evals/retrieval/coverage_results.md)):
+
+| Set | Near miss (covered, best 0.01–0.1) | Wording mismatch (covered, < 0.01) | Topic missing | Off-topic (correct refusal) |
+|---|---|---|---|---|
+| Sealed 26 refused | 5 | 4 | 11 | 6 |
+| 3b's 10 false refusals | 2 | 8 | 0 | 0 |
+
+Seen-set coverage of the fixes tried (questions answered that today's settings refuse): question rewrite 0; fallback B 4 (3 tuning + R16; 0 sealed); cutoff 0.01 15 (9 of the 26 sealed, 4 of them on missing topics, plus RF28 (a key request with a fitness half) and five uncovered questions reaching the model). With v9 + claim check, cutoff 0.01 left 4 unsupported claims and fallback B 1 (R3, population not named), so neither ships and the settings are unchanged. The missing topics go to [corpus v2](corpus-v2-topics.md).
 
 ## Limits
 
 - Small sets: 13 locked answers, 30 sealed (only 4 answered), with 1–4 examples per type.
+- The sealed 30 are now seen (the coverage diagnosis): a fresh sealed score needs new sealed questions.
 - One judge and one labeller. The judge disagrees with the labels on most fine answers (mostly on (a)), so its (a) and (c) numbers are marked unreliable.
 - The seen answers were written with prompt v2, without the claim check. The sealed ones used v9 with the check, so the two rows are not like for like.
 - Each type is judged as one pass/fail per answer, not per sentence.

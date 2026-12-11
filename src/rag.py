@@ -10,6 +10,7 @@ from .health_mention import mentions_own_health, with_referral
 from .ingest import contextual_header
 from .store import VectorStore
 from .prompts import get_prompt
+from .rewrite import Rewriter
 from .trace import AskRecord
 
 log = logs.get("rag")
@@ -39,6 +40,7 @@ class RAG:
         self.generate = generate
         self.prompt = get_prompt(prompt_version or config.LLM_PROMPT_VERSION)
         self.claim_checker = ClaimChecker()  # runs when config.CLAIM_CHECK_ENABLED (read per answer)
+        self.rewriter = Rewriter()  # runs when config.REWRITE_ENABLED (read per question) and nothing passed
 
     def ask(self, question: str, top_k: int = config.TOP_K, record: AskRecord | None = None) -> dict:
         """`record` (the API's trace) gets step times, the candidates, the hits, the validator result and the
@@ -100,20 +102,46 @@ class RAG:
         "reranked" (the capped candidates, reranked, before the threshold and the top-k cut) and "hits" (what the
         LLM gets). "refused": "off_topic", "no_relevant" or None. "no_relevant": nothing above MIN_RERANK_SCORE and,
         if MIN_SEARCH_SCORE is set and the top search score reaches it, nothing above MIN_FALLBACK_RERANK either.
-        Settings are read at call time, so the eval can override them at run time. `record` gets the search and
-        rerank times."""
+        If REWRITE_ENABLED, a "no_relevant" question gets one more try with a rewritten search query (_rescue);
+        "rewrite" is its trace, None when it didn't run. Settings are read at call time, so the eval can override
+        them at run time. `record` gets the search, rerank and rewrite times."""
         rec = record if record is not None else AskRecord()
         if off_topic(question):
-            return {"pool": [], "reranked": [], "hits": [], "refused": "off_topic"}
+            return {"pool": [], "reranked": [], "hits": [], "refused": "off_topic", "rewrite": None}
         with rec.step("search"):
             pool = self.store.query(question, k=config.CANDIDATE_POOL, mode=config.SEARCH_MODE)
         with rec.step("rerank"):
             reranked = self.rerank(question, select(pool, config.CANDIDATE_K, config.CANDIDATE_PER_PAPER))
-        relevant = [h for h in reranked if h["relevance"] >= config.MIN_RERANK_SCORE]
-        if not relevant and close_match(pool):
-            relevant = [h for h in reranked if h["relevance"] >= config.MIN_FALLBACK_RERANK]
+        relevant = passing(reranked, pool)
+        if not relevant and config.REWRITE_ENABLED and self.rewriter is not None:
+            reranked = self._rescue(question, reranked, rec)
+            relevant = passing(reranked, pool)
         hits = select(relevant, top_k, config.MAX_CHUNKS_PER_PAPER)
-        return {"pool": pool, "reranked": reranked, "hits": hits, "refused": None if hits else "no_relevant"}
+        return {"pool": pool, "reranked": reranked, "hits": hits, "refused": None if hits else "no_relevant",
+                "rewrite": rec.rewrite}
+
+    def _rescue(self, question: str, reranked: list[dict], rec: AskRecord) -> list[dict]:
+        """Search again with the rewritten query; its new candidates (deduped by chunk, the per-paper cap counted
+        over both searches) are reranked against the ORIGINAL question and merged in. The rewrite only adds
+        candidates: the same cutoff then decides, and the dense fallback still looks at the original pool only.
+        Any rewrite failure leaves `reranked` as it was."""
+        with rec.step("rewrite"):
+            result = self.rewriter.rewrite(question)
+        rec.rewrite = result.trace()
+        if not result.used:
+            return reranked
+        with rec.step("rewrite_search"):
+            extra = self.store.query(result.query, k=config.CANDIDATE_POOL, mode=config.SEARCH_MODE)
+        seen = {chunk_key(h) for h in reranked}
+        merged = select(reranked + select(extra, config.CANDIDATE_K, config.CANDIDATE_PER_PAPER),
+                        2 * config.CANDIDATE_K, config.CANDIDATE_PER_PAPER)
+        new = [h for h in merged if chunk_key(h) not in seen]
+        rec.rewrite["new_candidates"] = len(new)
+        if not new:
+            return reranked
+        with rec.step("rewrite_rerank"):
+            scored = self.rerank(question, new)
+        return sorted(reranked + scored, key=lambda h: h["rank_score"], reverse=True)
 
     def candidates(self, question: str) -> list[dict]:
         """Top CANDIDATE_POOL chunks from the search (config.SEARCH_MODE), then best-first with at most
@@ -144,6 +172,19 @@ def select(hits: list[dict], top_k: int = config.TOP_K, per_paper: int = config.
             if len(chosen) == top_k:
                 break
     return chosen
+
+
+def chunk_key(hit: dict) -> tuple:
+    return hit["paper"], hit.get("chunk_index")
+
+
+def passing(reranked: list[dict], pool: list[dict]) -> list[dict]:
+    """Chunks at or above MIN_RERANK_SCORE; if none and the original question's pool is a close match (fallback B),
+    those at or above MIN_FALLBACK_RERANK."""
+    relevant = [h for h in reranked if h["relevance"] >= config.MIN_RERANK_SCORE]
+    if not relevant and close_match(pool):
+        relevant = [h for h in reranked if h["relevance"] >= config.MIN_FALLBACK_RERANK]
+    return relevant
 
 
 def close_match(pool: list[dict]) -> bool:

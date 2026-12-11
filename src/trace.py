@@ -31,7 +31,7 @@ ASK_PREFIX = "ask_trace "
 STARTUP_PREFIX = "startup_trace "
 SHRINK_STEPS = (2000, 500, 100, 20, 0)  # chunk text lengths tried, in order, for an over-long line
 KNOB_NAMES = ("MIN_RERANK_SCORE", "MAX_CHUNKS_PER_PAPER", "MIN_SEARCH_SCORE", "MIN_FALLBACK_RERANK", "SEARCH_MODE",
-              "TOP_K")
+              "TOP_K", "REWRITE_ENABLED")
 SCORE_FIELD = {"dense": "dense", "bm25": "bm25", "hybrid": "fused"}  # which score search_score is, per mode
 
 
@@ -149,7 +149,7 @@ def read_traces(path: Path) -> list[dict]:
 
 # --- API: one ask_trace line per /ask (L1, L4) ---
 
-STEPS = ("search", "rerank", "llm", "citation_check", "claim_check")
+STEPS = ("search", "rerank", "rewrite", "rewrite_search", "rewrite_rerank", "llm", "citation_check", "claim_check")
 _write_lock = threading.Lock()
 
 
@@ -186,8 +186,8 @@ def _rss_peak() -> float | None:
 @dataclass
 class AskRecord:
     """What RAG.ask() fills in for the trace: step times (ms), the reranked candidates, the hits sent to the LLM, the
-    refusal stage, the validator result, the provider's token usage, the claim check and whether the referral line was
-    added."""
+    refusal stage, the validator result, the provider's token usage, the claim check, the question rewrite and whether
+    the referral line was added."""
     steps: dict = field(default_factory=dict)
     reranked: list = field(default_factory=list)
     hits: list = field(default_factory=list)
@@ -196,6 +196,7 @@ class AskRecord:
     usage: dict = field(default_factory=dict)
     claim_check: dict | None = None  # src/claim_check.py CheckResult.trace(); None when the check didn't run
     referral_added: bool = False     # the referral line was appended to an answer (src/health_mention.py)
+    rewrite: dict | None = None      # src/rewrite.py RewriteResult.trace(); None when the rewrite didn't run
 
     @contextmanager
     def step(self, name: str) -> Iterator[None]:
@@ -245,7 +246,7 @@ def ask_fields(trace: AskTrace) -> dict:
             "prompt_hash": trace.prompt_hash, "search_mode": config.SEARCH_MODE, "knobs": knob_snapshot(),
             "question": trace.question, "top_k": trace.top_k, "collection": trace.collection,
             "outcome": trace.outcome, "reason": trace.reason, "status": trace.status, "answer": trace.answer,
-            "validator": rec.validator, "claim_check": rec.claim_check,
+            "validator": rec.validator, "claim_check": rec.claim_check, "rewrite": rec.rewrite,
             "referral_added": rec.referral_added, "chunks": [asdict(c) for c in chunks],
             "timings_ms": timings(trace),
             "tokens_in": rec.usage.get("prompt_tokens"), "tokens_out": rec.usage.get("completion_tokens"),
