@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/ask/route";
 import { GET } from "@/app/api/health/route";
+import { resetHealthCache } from "@/lib/server/healthCache";
 
 const FAKE_SECRET = "fake-secret-for-tests";
 const ANSWER = { answer: "Made-up answer [alpha_2020].", refused: false, sources: [], unverified_citations: [], no_citations: false };
@@ -15,6 +16,7 @@ const ask = (body: unknown) => POST(new Request("http://page/api/ask", { method:
 const sentHeaders = (call = 0) => askMock.mock.calls[call][1].headers as Record<string, string>;
 
 beforeEach(() => {
+  resetHealthCache();
   healthMock.mockResolvedValue(reply(200, { status: "ok" }));
   fetchMock.mockImplementation((url: string, init: RequestInit) =>
     String(url).endsWith("/health") ? healthMock(url, init) : askMock(url, init),
@@ -246,6 +248,7 @@ describe("GET /api/health", () => {
   it("is 503 while the API loads or can't be reached", async () => {
     healthMock.mockResolvedValueOnce(reply(503, { status: "loading" }));
     expect((await GET()).status).toBe(503);
+    resetHealthCache();
     healthMock.mockRejectedValueOnce(new TypeError("fetch failed"));
     expect((await GET()).status).toBe(503);
   });

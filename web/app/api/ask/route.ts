@@ -1,5 +1,6 @@
+import { cachedHealth } from "@/lib/server/healthCache";
 import {
-  apiCode, apiWasAsleep, askUpstream, ASK_TIMEOUT_MS, readConfig, visitorIp, type UpstreamResult,
+  apiCode, askUpstream, ASK_TIMEOUT_MS, readConfig, visitorIp, type UpstreamResult,
 } from "@/lib/server/upstream";
 import { MAX_QUESTION_CHARS, type RouteError } from "@/lib/routeErrors";
 
@@ -52,6 +53,7 @@ export async function POST(request: Request): Promise<Response> {
   if (question.length > MAX_QUESTION_CHARS) return fail("too_long", 422);
   const config = readConfig(ASK_TIMEOUT_MS);
   if (!config) return fail("config", 500);
-  const wasAsleep = await apiWasAsleep(config);
+  // Shares guard 1's answer: an "ok" under 30 s old skips the API's /health (one call instead of two).
+  const wasAsleep = !(await cachedHealth(config));
   return toResponse(await askUpstream(question, config, wasAsleep, visitorIp(request.headers)));
 }

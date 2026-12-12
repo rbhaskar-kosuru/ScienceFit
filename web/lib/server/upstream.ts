@@ -100,12 +100,6 @@ export async function askUpstream(
   return callOnce("/ask", init, config);
 }
 
-/** True unless /health answers 200 within HEALTH_TIMEOUT_MS: the API is asleep, loading or unreachable. */
-export async function apiWasAsleep(config: UpstreamConfig): Promise<boolean> {
-  const result = await healthUpstream({ ...config, timeoutMs: HEALTH_TIMEOUT_MS });
-  return !(result.kind === "response" && result.status === 200);
-}
-
 /** GET /health without the secret: the API answers {"status"} only, which is all the page needs. */
 export async function healthUpstream(config: UpstreamConfig): Promise<UpstreamResult> {
   return callOnce("/health", { method: "GET" }, config);

@@ -4,15 +4,6 @@ import { useEffect, useRef } from "react";
 import type { Chat, Message } from "@/lib/types";
 import { AnswerView } from "./AnswerView";
 
-function Welcome() {
-  return (
-    <div className="welcome">
-      <h1>What do you want to know about training?</h1>
-      <p>Answers come from peer-reviewed research, with citations.</p>
-    </div>
-  );
-}
-
 function MessageView({ message }: { message: Message }) {
   if (message.role === "user") {
     return <div className="msg user"><div>{message.text}</div></div>;
@@ -34,7 +25,7 @@ export function ChatThread({ chat }: { chat: Chat }) {
 
   return (
     <div className="thread">
-      {count === 0 ? <Welcome /> : chat.messages.map((m) => <MessageView key={m.id} message={m} />)}
+      {chat.messages.map((m) => <MessageView key={m.id} message={m} />)}
       <div ref={end} />
     </div>
   );
