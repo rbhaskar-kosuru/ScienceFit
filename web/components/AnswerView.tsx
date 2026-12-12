@@ -26,12 +26,14 @@ export function Refusal() {
     <div className="refusal">
       <b>No strong evidence in the library for this.</b>
       <br />
-      Try a question about training, sets, reps, rest or nutrition for muscle.
-      <br />
       {REFERRAL}
     </div>
   );
 }
+
+// Shown under refusals only (the API's `refused` flag), below the refusal box.
+export const REFUSAL_HINT =
+  "The library has 100 papers so far; try rewording, or ask about volume, rest, protein or exercise choice.";
 
 export function AnswerView({ data }: { data: AskResponse }) {
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -40,7 +42,14 @@ export function AnswerView({ data }: { data: AskResponse }) {
     document.getElementById(`src-${id}`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, []);
 
-  if (data.refused) return <Refusal />;
+  if (data.refused) {
+    return (
+      <>
+        <Refusal />
+        <p className="refusal-hint">{REFUSAL_HINT}</p>
+      </>
+    );
+  }
   const numbers = numberSources(data.sources);
   return (
     <>

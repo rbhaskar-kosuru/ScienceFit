@@ -50,9 +50,12 @@ export function useChats() {
   const [busy, setBusy] = useState(false);
   const [waking, setWaking] = useState(false);
   const awake = useRef(false);
+  // Bumped by New chat: a question from an older chat no longer controls the busy state.
+  const generation = useRef(0);
 
   const ask = useCallback(async (question: string) => {
     const botId = newId("bot");
+    const mine = generation.current;
     setBusy(true);
     setState((s) => updateActive(s, (chat) => appendMessages(chat, [
       { id: newId("user"), role: "user", text: question },
@@ -60,9 +63,22 @@ export function useChats() {
     ])));
     const bot = await runQuestion(question, botId, { awake, setWaking });
     setState((s) => updateActive(s, (chat) => replaceMessage(chat, bot)));
+    if (generation.current === mine) setBusy(false);
+  }, []);
+
+  /** Clears the thread (no history kept). An answer still on its way is dropped: its message is gone. */
+  const newChat = useCallback(() => {
+    generation.current += 1;
+    setState(firstChat());
     setBusy(false);
+    setWaking(false);
+  }, []);
+
+  /** The page-open health call said "ok": the first question can skip the wake-up poll. */
+  const markAwake = useCallback(() => {
+    awake.current = true;
   }, []);
 
   const active = state.chats.find((chat) => chat.id === state.activeId) ?? state.chats[0];
-  return { chats: state.chats, active, ask, busy, waking };
+  return { chats: state.chats, active, ask, busy, waking, newChat, markAwake };
 }

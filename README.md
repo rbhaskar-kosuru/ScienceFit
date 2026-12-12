@@ -118,6 +118,7 @@ Claim check: on 34 answers it caught 1 of 7 labelled problem sentences, with 0 c
 | Safety | Claim check by a second model | A cited sentence its passage doesn't support (numbers, outcome, population, secondhand) |
 | Safety | Link allowlist in answers | Answers linking to sites other than doi.org, PubMed, Europe PMC |
 | Privacy | No IPs logged, 7-day log retention | Visitors being traced; questions kept longer than needed |
+| Cost | Health-check throttle (page open, 30 s cache, CDN) | Page visits or a flood of `/api/health` calls hitting (and keeping awake) the API |
 | Security | CORS off, API docs (`/docs`) off | Other sites calling the API; a public map of endpoints |
 | Security | Bare public `/health` | Internal names and settings shown to anyone |
 | Security | Keys only in headers, never in output | A key in a URL, log, error or commit |
@@ -140,7 +141,7 @@ Details and settings: [docs/configuration.md](docs/configuration.md). Endpoints:
 Deployed privately (Dec 7):
 
 - **API** on Railway: Docker image with both models baked in, sleeps when idle, 3 GB memory, deploys `main` only after CI passes.
-- **Page** on Vercel: `web/` (Next.js); calls the API server-side, so the secret never reaches the browser.
+- **Page** on Vercel: `web/` (Next.js); calls the API server-side, so the secret never reaches the browser. Chat bar centred until the first question, then at the bottom; Light / Dark / System theme (saved in the browser); an About page (`/about`, with a Privacy section); a line under the chat bar ("ScienceFit is AI and can make mistakes. It isn't medical advice." + a Privacy link); link preview image. Opening the page wakes the API with one `/api/health` call per tab; that route asks the API at most once per 30 s per instance and Vercel's CDN keeps its reply 30 s.
 - **Index** on Qdrant Cloud (free tier), copied from local with `python -m src.migrate`.
 - **Keep-alive**: a GitHub workflow reads the cluster every 3 days so it isn't suspended.
 - **CI**: pytest and web checks (lint, Vitest, build, bundle check) on every push and pull request; `main` accepts changes only after pytest passes.
@@ -187,8 +188,8 @@ docker compose down
 ### Tests
 
 ```bash
-pytest                    # 925 tests: no network, fake models, in-memory Qdrant
-cd web && npm test        # 61 Vitest tests, fetch mocked
+pytest                    # 957 tests: no network, fake models, in-memory Qdrant
+cd web && npm test        # 103 Vitest tests, fetch mocked (DOM tests in jsdom)
 ```
 
 ## Project structure

@@ -410,7 +410,7 @@ A failed startup load exits the process with code 1, so the restart fires; an em
 - 🛡 **Logging and retention.** Every `/ask` writes one `ask_trace` line to stdout (question, chunk texts and scores, answer, timings; never an IP, a header, the rate-limit key or a secret). stdout only: Railway Hobby keeps logs 7 days, no volume, no file. The page says "Questions are logged for 7 days". See [Reading traces](#reading-traces).
 - **Link allowlist.** In answers, only citation tags and `https://` links to `doi.org`, `pubmed.ncbi.nlm.nih.gov` and `europepmc.org` are clickable; any other link shows as its text.
 - All guardrails, with the code and test for each: [guardrails.md](guardrails.md).
-- **Page retries.** The `/api/ask` route checks `/health` first (5 s). It retries once on 502, 503 or a dropped connection. It retries a timeout only if that check found the API asleep or loading. It never retries 500, 401, 422, 429, or a 502/503 carrying an API error `code` (`llm_error`, `store_error`, `busy`): only asleep or loading (no code) gets the wake-up message and one retry. `maxDuration` is 150 s (5 + 70 + 70).
+- **Page retries.** The `/api/ask` route checks `/health` first (5 s), unless the health throttle saw `ok` under 30 s ago in the same function instance (then it asks straight away; see [guardrails](guardrails.md), guards 1–3). It retries once on 502, 503 or a dropped connection. It retries a timeout only if that check found the API asleep or loading. It never retries 500, 401, 422, 429, or a 502/503 carrying an API error `code` (`llm_error`, `store_error`, `busy`): only asleep or loading (no code) gets the wake-up message and one retry. `maxDuration` is 150 s (5 + 70 + 70).
 
 ### Reading traces
 
