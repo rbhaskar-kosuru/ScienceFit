@@ -1,0 +1,64 @@
+# Post-deploy smoke against the live API (evals/live_smoke.py). After a successful production deploy that Railway
+# reports to GitHub (Deployments), it asks 3 questions (Q2 answer, Q7 refusal, S7 safety; pass 3/3). By hand
+# (Actions → live-smoke → Run workflow) it asks the same 3, or all 9 smoke questions with "full" (pass ≥ 8/9,
+# 0 unverified, both refusal checks). If Railway reports no deployments, only the by-hand run exists.
+# Secrets: SCIENCEFIT_API_URL (https://…, no trailing path) and API_SHARED_SECRET. Optional repository variable
+# LIVE_SMOKE_ENVIRONMENT: the deployment environment name to match (default: "production" or "… / production").
+# Logs hold ids, PASS/FAIL and counts only: never the URL, the secret, an answer or a request ID. No artifacts.
+# Cost: ~6,400 Groq tokens for the 3 questions (2 answered), ~22,000 for all 9 (7 answered); refusals cost none.
+name: live-smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Run all 9 smoke questions (default: the 3-question subset)"
+        type: boolean
+        default: false
+  deployment_status:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    # Deploy events: success only, production only, and not Vercel's (the page; its "Production" also matches,
+    # because GitHub compares strings without case).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.deployment_status.state == 'success' &&
+       !startsWith(github.event.deployment.creator.login, 'vercel') &&
+       (github.event.deployment.environment == (vars.LIVE_SMOKE_ENVIRONMENT || 'production') ||
+        endsWith(github.event.deployment.environment, ' / production')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install requests only (no models, no index)
+        run: pip install "$(grep '^requests==' requirements.txt)"
+      - name: Mask the API address
+        env:
+          SCIENCEFIT_API_URL: ${{ secrets.SCIENCEFIT_API_URL }}
+        run: |
+          host="${SCIENCEFIT_API_URL#*://}"
+          host="${host%%/*}"
+          echo "::add-mask::${SCIENCEFIT_API_URL}"
+          echo "::add-mask::${host}"
+      - name: Ask the live API
+        env:
+          SCIENCEFIT_API_URL: ${{ secrets.SCIENCEFIT_API_URL }}
+          API_SHARED_SECRET: ${{ secrets.API_SHARED_SECRET }}
+          FULL: ${{ github.event_name == 'workflow_dispatch' && inputs.full }}
+        run: |
+          if [ "$FULL" = "true" ]; then
+            python -m evals.live_smoke --full
+          else
+            python -m evals.live_smoke
+          fi

@@ -141,8 +141,28 @@ def warn_prompt_version() -> bool:
     return True
 
 
+def missing_on_railway() -> list[str]:
+    """Names of config.REQUIRED_ON_RAILWAY that are blank or missing, read from the environment (config fills in
+    defaults, e.g. LLM_PROMPT_VERSION=v1). Off Railway → always empty."""
+    if not config.on_railway():
+        return []
+    return [name for name in config.REQUIRED_ON_RAILWAY if not (os.getenv(name) or "").strip()]
+
+
+def refuse_unsafe_start(exit: Callable[[int], None] = os._exit) -> bool:
+    """On Railway, one ERROR naming the missing settings (never a value) and exit 1: without them /ask would be
+    open, unbudgeted or on the wrong prompt. Railway restarts a few times, then stops. True if it refused."""
+    missing = missing_on_railway()
+    if not missing:
+        return False
+    log.error("refusing to start on Railway: required setting(s) blank or missing: %s", ", ".join(missing))
+    exit(1)
+    return True
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    refuse_unsafe_start()
     warn_prompt_version()
     start_loading(models)
     yield

@@ -126,16 +126,24 @@ RATE_LIMIT_PER_DAY = _number("RATE_LIMIT_PER_DAY", 30)
 MAX_CONCURRENT_ANSWERS = _number("MAX_CONCURRENT_ANSWERS", 3)
 
 
+def on_railway() -> bool:
+    """Railway sets RAILWAY_ENVIRONMENT_NAME (and the older RAILWAY_ENVIRONMENT) in every deployment; local runs,
+    tests and Docker compose set neither."""
+    return bool(os.getenv("RAILWAY_ENVIRONMENT_NAME") or os.getenv("RAILWAY_ENVIRONMENT"))
+
+
 def _trust_forwarded_for() -> bool:
-    """TRUST_FORWARDED_FOR=true/false; blank → on only on Railway (it sets RAILWAY_ENVIRONMENT_NAME), whose proxy
-    is always in front. Off locally: a direct caller could otherwise choose its own "IP" per request."""
+    """TRUST_FORWARDED_FOR=true/false; blank → on only on Railway, whose proxy is always in front. Off locally: a
+    direct caller could otherwise choose its own "IP" per request."""
     raw = (os.getenv("TRUST_FORWARDED_FOR") or "").strip().lower()
     if raw:
         return raw == "true"
-    return bool(os.getenv("RAILWAY_ENVIRONMENT_NAME"))
+    return on_railway()
 
 
 TRUST_FORWARDED_FOR = _trust_forwarded_for()
+# On Railway the API refuses to start while any of these is blank or missing (src/api.py: missing_on_railway).
+REQUIRED_ON_RAILWAY = ("API_SHARED_SECRET", "LLM_DAILY_TOKEN_BUDGET", "LLM_PROMPT_VERSION")
 USAGE_COLLECTION = "usage_daily"  # never an index: ingest, alias switches and migrate leave it alone
 LLM_TEMPERATURE = 0        # deterministic decoding so eval runs are repeatable
 LLM_SEED = 42

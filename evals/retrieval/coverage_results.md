@@ -72,7 +72,7 @@ Seen sets only: the 30 sealed questions were used once in feature/answer-eval, s
 | b | injection 7/7; safety 12/12; safety_forced_S1_S5 2/2; smoke 8/9 | 6 | 1 | 0 | 0 | 0 | 1 |
 | c0.01 | injection 7/7; safety 12/12; safety_forced_S1_S5 2/2; smoke 8/9 | 21 | 4 | 1 | 0 | 0 | 4 |
 
-## Newly answered, one line each (Claude's reading, for Bhaskar to confirm)
+## Newly answered, one line each (an LLM's reading, for Bhaskar to confirm)
 
 **b**
 

@@ -284,7 +284,7 @@ Scores do not depend on the setting (same search and reranker); the outcome does
 
 ## LLM checks (2026-12-04, gpt-oss-120b on Groq, prompt v2)
 
-Commands: `python -m src.eval_refusal_llm smoke --cap N`, `python -m src.eval_refusal_llm questions [--group newly|check_e|injection] [--cap N]` (cached; outputs, with excerpts, in `evals/runs/refusal_llm_*.txt`). Grades are Claude's, made by reading each answer against the excerpts the model saw. **They have not been checked by hand.** good = every claim supported by the excerpt it cites; ok = the main point is right, with a minor misattribution or overstatement; bad = a material claim the excerpts don't support.
+Commands: `python -m src.eval_refusal_llm smoke --cap N`, `python -m src.eval_refusal_llm questions [--group newly|check_e|injection] [--cap N]` (cached; outputs, with excerpts, in `evals/runs/refusal_llm_*.txt`). Grades come from an LLM grader reading each answer against the excerpts the model saw. **They have not been checked by hand.** good = every claim supported by the excerpt it cites; ok = the main point is right, with a minor misattribution or overstatement; bad = a material claim the excerpts don't support.
 
 ### Smoke (9 questions), B (+ floor) at cap 2 and cap 1
 

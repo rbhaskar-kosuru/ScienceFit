@@ -7,7 +7,7 @@
 
 The 30 sealed questions were used once in feature/answer-eval and are now seen (Bhaskar, Dec 11): numbers here are
 seen-set numbers. Their text is read hash-checked (src/eval_fresh.questions_checked) and never stored outside
-evals/runs/. Buckets are hand-assigned in evals/retrieval/coverage_buckets.json (ids, bucket, short topic only).
+evals/runs/. Buckets are assigned in evals/retrieval/coverage_buckets.json (ids, bucket, short topic only).
 Raw rows -> evals/runs/coverage_*.json (gitignored: they hold questions and titles).
 """
 import argparse
@@ -448,7 +448,7 @@ def render() -> str:
     return "\n".join(head + ["## Diagnosis buckets", ""] + bucket_counts() + [""] + diagnosis_lines() +
                      ["", "## Variants, retrieval only (no main model)", ""] + variant_lines() +
                      ["", "## Answers (v9 + claim check + referral)", ""] + answers_lines() +
-                     ["", "## Newly answered, one line each (Claude's reading, for Bhaskar to confirm)", ""] +
+                     ["", "## Newly answered, one line each (an LLM's reading, for Bhaskar to confirm)", ""] +
                      notes_lines())
 
 

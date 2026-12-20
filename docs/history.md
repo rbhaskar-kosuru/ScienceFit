@@ -14,7 +14,7 @@ Seven questions is a smoke test, not a benchmark. These numbers show progress on
 
 ## Graded answers by model and prompt
 
-Each claim in the 7 answers was graded by an LLM (Claude) against the passages the model saw, and each answer rated good, ok or bad. For `gpt-oss-120b` with v2 I checked all 7 grades and agreed; the rest were spot-checked (5 grades, agreed). These grades are from the earlier 23-paper library.
+Each claim in the 7 answers was graded by an LLM against the passages the model saw, and each answer rated good, ok or bad. For `gpt-oss-120b` with v2 I checked all 7 grades and agreed; the rest were spot-checked (5 grades, agreed). These grades are from the earlier 23-paper library.
 
 | Model | Prompt | Good | Ok | Bad |
 |---|---|---|---|---|
