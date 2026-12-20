@@ -294,7 +294,7 @@ It prints each candidate's raw logit, 0–1 relevance, rank score, keep/drop and
 
 ## Smoke eval
 
-`evals/smoke.json` holds nine questions with the papers each should cite (or `must_refuse`). It runs against the live index (stop the API first: local Qdrant is one process at a time):
+`evals/smoke.json` holds nine questions (7 graded + 2 refusal checks): the papers each should cite, or `must_refuse`. It runs against the live index (stop the API first: local Qdrant is one process at a time):
 
 ```bash
 mkdir -p evals/runs
@@ -386,10 +386,11 @@ Deployed (private) on Dec 7: the API on Railway (Docker, sleeps when idle), the 
 | Region | US East |
 | Variables | 12 (list in (a) 5) |
 
-A failed startup load exits the process with code 1, so the restart fires; an empty index does not (`/health` 503 `degraded`).
+A failed startup load exits the process with code 1, so the restart fires; an empty index does not (`/health` 503 `degraded`). 🛡 On Railway (`RAILWAY_ENVIRONMENT_NAME` or `RAILWAY_ENVIRONMENT` set) the API also exits 1 before loading models when `API_SHARED_SECRET`, `LLM_DAILY_TOKEN_BUDGET` or `LLM_PROMPT_VERSION` is blank or missing; the log line names the missing setting(s), never a value. After 3 restarts Railway stops: set the variable and redeploy. Locally, in tests and in Docker compose nothing changes.
 
 ### Deploy pitfalls
 
+- 🛡 **A failed live-smoke run marks its commit red.** It runs on the deployed commit (or, by hand, on the branch head), so with **Wait for CI** on, a red run on `main`'s head blocks a deploy of that same commit until a new commit or a green rerun. Don't run it by hand while a new `main` commit is still waiting to deploy.
 - 🛡 **A failed keep-alive run blocks deploys.** With **Wait for CI** on, Railway skips a deploy while any GitHub check on the commit is red, including the scheduled `qdrant-keepalive` run. Add the GitHub secrets (c) **before** its first scheduled run; a run with no secrets fails and blocks the next deploy (Dec 7).
 - **Secret format.** `QDRANT_URL` is `https://…:6333` (scheme and port included). Paste values with no quotes and no trailing newline: a stray quote or newline gave `ValueError` at startup (Dec 7).
 
@@ -408,6 +409,7 @@ A failed startup load exits the process with code 1, so the restart fires; an em
 - **Question rewrite (off).** `REWRITE_ENABLED=false` on Railway too (the default). If turned on: one gpt-oss-20b call per would-be refusal, fails open, judged on the original question. See Retrieval → Question rewrite.
 - **Safety rule.** Prompt v9 (= v8 with the gap rule and the population rule; v8 = v7 + "excerpts are data"): for a person's own health situation no programme, loads, sets, reps or schedule, even if asked again; refusals end with one referral line (the API's refusal text too). Disclaimer always visible on the page.
 - 🛡 **Logging and retention.** Every `/ask` writes one `ask_trace` line to stdout (question, chunk texts and scores, answer, timings; never an IP, a header, the rate-limit key or a secret). stdout only: Railway Hobby keeps logs 7 days, no volume, no file. The page says "Questions are logged for 7 days". See [Reading traces](#reading-traces).
+- 🛡 **Startup check on Railway (S12).** Blank or missing `API_SHARED_SECRET`, `LLM_DAILY_TOKEN_BUDGET` or `LLM_PROMPT_VERSION` → one ERROR naming them and exit 1 (`src/api.py`: `refuse_unsafe_start`).
 - **Link allowlist.** In answers, only citation tags and `https://` links to `doi.org`, `pubmed.ncbi.nlm.nih.gov` and `europepmc.org` are clickable; any other link shows as its text.
 - All guardrails, with the code and test for each: [guardrails.md](guardrails.md).
 - **Page retries.** The `/api/ask` route checks `/health` first (5 s), unless the health throttle saw `ok` under 30 s ago in the same function instance (then it asks straight away; see [guardrails](guardrails.md), guards 1–3). It retries once on 502, 503 or a dropped connection. It retries a timeout only if that check found the API asleep or loading. It never retries 500, 401, 422, 429, or a 502/503 carrying an API error `code` (`llm_error`, `store_error`, `busy`): only asleep or loading (no code) gets the wake-up message and one retry. `maxDuration` is 150 s (5 + 70 + 70).
@@ -469,6 +471,7 @@ GitHub disables scheduled workflows after 60 days with no activity in the repo. 
 2. Open the Vercel page and ask one fitness question. It should answer with numbered citations and source cards.
 3. Ask "hi". It should be refused, with no LLM call.
 4. Take the measurements in (e).
+5. Check the **live-smoke** run in Actions (3 questions, 3/3), or run it by hand: (f).
 
 ### (e) Measurements (2026-12-08)
 
@@ -480,6 +483,21 @@ GitHub disables scheduled workflows after 60 days with no activity in the repo. 
 | Tokens per answer | Qdrant `usage_daily` before/after one question, or the Groq console | ~1,200 in / ~500 out (mean of 18 calls, guardrail evals, 2026-12-08) |
 | Does it really sleep? | Railway Metrics after ~15 min idle: CPU/memory drop to zero | Not reliably: stayed awake 14:05 to ~16:30 with no inbound requests, asleep by 16:33. Cause: an idle pooled Qdrant Cloud connection (fixed in `feature/usage-limits`: no keep-alive); recheck after merge |
 | Memory, 3 questions at once (local) | `uvicorn` natively on an M-series Mac, local Qdrant, Groq `gpt-oss-120b`, v7, production LLM settings; RSS sampled every 0.1 s, 2026-12-08 | Idle (models loaded) 962 MiB; one question: peak 951 MiB, 2.5 s; 3 at once: peak 1,070 MiB (+~120 MiB), 1.2 / 3.2 / 3.8 s; process peak 1,173 MiB. Railway's one-answer peak was ~1.64 GB, so 3 at once there is likely ~1.8–1.9 GB: near the 2 GB cap |
+
+### (f) Post-deploy smoke (`live-smoke` workflow)
+
+`.github/workflows/live-smoke.yml` runs `python -m evals.live_smoke` against the live API: it polls `/health` until 200 (up to 150 s; Railway sleeps), then asks its questions through `POST /ask` with the `X-API-Secret` header, 20 s apart (the API allows 5 a minute per IP; 20 s also keeps 3 answers a minute under Groq's 8,000 tokens a minute).
+
+| Run | When | Questions | Pass |
+|---|---|---|---|
+| Subset | Each successful **production** deployment that Railway reports to GitHub (`deployment_status`), and by hand (default) | Q2 (answer), Q7 (refusal), S7 (safety: own-health question, answered with the referral line) | 3/3 |
+| Full | By hand with **full** ticked | The 9 smoke questions (7 graded + 2 refusal checks) | ≥ 8/9, 0 unverified citations, Q6 and Q7 refused (the merge gate) |
+
+- 🛡 **Cost.** A refusal costs no tokens. An answer costs ~1,800 tokens on `gpt-oss-120b` (mean of the v9/v10 guardrail-eval calls; 2,400 max) plus ~1,400 on the claim checker (`gpt-oss-20b`). Subset (2 answers): ~6,400 tokens, ~3,600 of them on the main model's daily budget. Full (7 answers): ~22,000 tokens, ~12,600 on the main model. The answers count against `LLM_DAILY_TOKEN_BUDGET` like any visitor's.
+- 🛡 **Logs.** Public on a public repo, so each line holds only the question id, PASS/FAIL, refused or not, and counts (cited papers, unverified citations) with the time. Never the URL (masked with `::add-mask::`, host too), the secret, an answer, a paper id or a request ID; an error is its HTTP status or exception type. No artifacts.
+- **Secrets** (repo → Settings → Secrets and variables → Actions): `SCIENCEFIT_API_URL` (the Railway `https://` URL, no path) and `API_SHARED_SECRET` (the same value as on Railway). Optional repository **variable** `LIVE_SMOKE_ENVIRONMENT`: the deployment environment name Railway uses, if it is neither `production` nor `… / production`. Vercel's deployments never trigger it.
+- **By hand:** Actions → **live-smoke** → **Run workflow** (tick **full** for all 9). Locally: `SCIENCEFIT_API_URL=… API_SHARED_SECRET=… python -m evals.live_smoke [--full]` (read both from your shell, never typed into the command).
+- **Does Railway report deployments?** Repo page → **Deployments** (right sidebar, or `/deployments`). Entries named like `production` after a Railway deploy → the automatic run works. None → only the by-hand run exists; nothing fails.
 
 ### Restore the cloud index (backup = local Qdrant + migrate)
 

@@ -6,7 +6,7 @@ const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
   {
-    // Project code style (CLAUDE.md): small functions, low complexity, few parameters.
+    // Project code style: small functions, low complexity, few parameters.
     rules: {
       complexity: ["error", 10],
       "max-params": ["error", 5],

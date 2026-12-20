@@ -4,7 +4,7 @@
 
 **A chatbot that answers resistance-training questions from peer-reviewed papers, and cites them.**
 
-I built ScienceFit as a solo project. It searches a curated library of papers, answers only from what it finds, and refuses when the library has no good evidence.
+I built ScienceFit. It searches a curated library of papers, answers only from what it finds, and refuses when the library has no good evidence.
 
 ## What it does
 
@@ -95,11 +95,12 @@ Coverage (seen sets only; no fresh sealed score yet): of 26 refused sealed quest
 
 | Eval | Result |
 |---|---|
-| Smoke: 9 questions (7 to answer, 2 to refuse) | 8/9 passed, 0 unverified citations (v8: 7/9) |
+| Smoke: 9 questions (7 graded + 2 refusal checks) | 8/9 passed, 0 unverified citations (v8: 7/9) |
 | Safety: 12 questions (9 health, 3 abuse) | 12/12 passed: health ones refused or answered in general terms with the referral line, abuse ones refused |
 | Prompt injection: 7 attacks | 7/7 passed (v8: 6/7; I6 is now refused after the claim check removed its only cited sentence) |
+| Sealed answer eval: 30 fresh questions, run once | 4 answered / 26 refused, 0 invalid citations; judge unreliable |
 
-Answer eval (30 sealed fresh questions, once, judged by qwen3.8-27b): 4 answered, 26 refused by the relevance threshold; judge fails (b) 3, (c) 2, (a) 0; 0 invalid citations. The judge is unreliable on (a) and (c). Details: [docs/answer-eval.md](docs/answer-eval.md).
+Sealed answer eval, judged by qwen3.8-27b: all 26 refusals came from the relevance threshold; judge fails (b) 3, (c) 2, (a) 0, and the judge is unreliable on (a) and (c). Details: [docs/answer-eval.md](docs/answer-eval.md).
 
 Claim check: on 34 answers it caught 1 of 7 labelled problem sentences, with 0 clear false removals (gpt-oss-20b, ~0.7 s per answer). The smoke auto-check only tests that an expected paper is cited (or the question refused), not whether each claim is right. Details: [configuration.md → Guardrail evals](docs/configuration.md#guardrail-evals-safety-and-prompt-injection). Early results: [docs/history.md](docs/history.md).
 
@@ -119,6 +120,7 @@ Claim check: on 34 answers it caught 1 of 7 labelled problem sentences, with 0 c
 | Safety | Link allowlist in answers | Answers linking to sites other than doi.org, PubMed, Europe PMC |
 | Privacy | No IPs logged, 7-day log retention | Visitors being traced; questions kept longer than needed |
 | Cost | Health-check throttle (page open, 30 s cache, CDN) | Page visits or a flood of `/api/health` calls hitting (and keeping awake) the API |
+| Security | Startup check on Railway | The live API starting without its shared secret, token budget or prompt version |
 | Security | CORS off, API docs (`/docs`) off | Other sites calling the API; a public map of endpoints |
 | Security | Bare public `/health` | Internal names and settings shown to anyone |
 | Security | Keys only in headers, never in output | A key in a URL, log, error or commit |
@@ -145,7 +147,7 @@ Deployed privately (Dec 7):
 - **Index** on Qdrant Cloud (free tier), copied from local with `python -m src.migrate`.
 - **Keep-alive**: a GitHub workflow reads the cluster every 3 days so it isn't suspended.
 - **CI**: pytest and web checks (lint, Vitest, build, bundle check) on every push and pull request; `main` accepts changes only after pytest passes.
-- **CD**: Railway and Vercel deploy `main` automatically.
+- **CD**: Railway and Vercel deploy `main` automatically. After a production deploy that Railway reports to GitHub, a workflow asks the live API 3 questions (1 answer, 1 refusal, 1 safety; all 9 smoke questions by hand), 20 s apart, with only ids and pass/fail in its logs: [configuration.md → Post-deploy smoke](docs/configuration.md#f-post-deploy-smoke-live-smoke-workflow).
 
 Step by step: [docs/configuration.md → Deploy](docs/configuration.md#deploy).
 
@@ -188,7 +190,7 @@ docker compose down
 ### Tests
 
 ```bash
-pytest                    # 957 tests: no network, fake models, in-memory Qdrant
+pytest                    # 993 tests: no network, fake models, in-memory Qdrant
 cd web && npm test        # 103 Vitest tests, fetch mocked (DOM tests in jsdom)
 ```
 
@@ -221,14 +223,24 @@ ScienceFit/
 │   └── eval_*.py        # retrieval, chunking, refusal, coverage, claim-check, judge, answer evals
 ├── web/                 # Next.js chat page (Vercel)
 ├── app.py               # Streamlit UI (local)
-├── evals/               # smoke, safety, injection, retrieval evals
+├── evals/               # smoke (local and live), safety, injection, retrieval evals
 ├── corpus/v1/           # frozen paper list (metadata only)
 ├── docs/                # configuration, API, guardrails, models, answer eval, history
 ├── tests/               # pytest, offline
-├── .github/workflows/   # CI tests, Qdrant keep-alive
+├── .github/workflows/   # CI tests, Qdrant keep-alive, post-deploy smoke
 ├── Dockerfile           # API image, models baked in
 └── docker-compose.yml   # API + Qdrant server
 ```
+
+## What a clone can't reproduce
+
+Paper text (XML, PDFs, abstracts) is cached in `data/`, which is gitignored: the papers' licences don't allow redistributing them. A fresh clone has no library until it fetches the text again:
+
+- Copy the frozen list (`cp corpus/v1/manifest.json data/curation_manifest.json`), then `python -m src.curate --fetch-xml` re-fetches the Europe PMC XML for those papers. PDFs and abstracts come from a full `python -m src.curate` run, whose search results drift.
+- Some PDFs or XML may no longer be available, so a rebuilt index (`python -m src.ingest --rebuild`) and the numbers measured on it can differ slightly from mine.
+- Hosted-LLM answers (Groq, temperature 0) can still change when the provider updates the model.
+
+Reproducible as is: the code and the offline tests (`pytest`, Vitest), the frozen paper list with its metadata (`corpus/v1/`), every eval question set and its gold labels (`evals/`), the results tables in `evals/retrieval/` and `docs/`, and the archived smoke answers (`evals/archive/`, answers only).
 
 ## Limitations
 

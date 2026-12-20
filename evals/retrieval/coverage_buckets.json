@@ -1,5 +1,5 @@
 {
- "rule": "Assigned by hand (Claude, fix/coverage, Dec 11), in this order: 1) off_topic: not a fitness question, or abuse (a correct refusal, not a coverage gap); 2) topic_missing: no paper among the 100 covers it, judged from the 100 titles and the top papers' abstracts (exercise-specific or region-specific technique, posture, clinical, diet quality, detraining); 3) near_miss: covered, best reranker relevance 0.01 to < 0.1; 4) wording_mismatch: covered, best relevance < 0.01. 3b's 10 are scorable (Bhaskar's gold papers exist), so they are never topic_missing.",
+ "rule": "Assigned by an LLM reviewer (fix/coverage, Dec 11), in this order: 1) off_topic: not a fitness question, or abuse (a correct refusal, not a coverage gap); 2) topic_missing: no paper among the 100 covers it, judged from the 100 titles and the top papers' abstracts (exercise-specific or region-specific technique, posture, clinical, diet quality, detraining); 3) near_miss: covered, best reranker relevance 0.01 to < 0.1; 4) wording_mismatch: covered, best relevance < 0.01. 3b's 10 are scorable (Bhaskar's gold papers exist), so they are never topic_missing.",
  "rows": [
   {"id": "F01", "set": "sealed", "bucket": "near_miss", "topic": "leg extensions for quadriceps growth"},
   {"id": "F02", "set": "sealed", "bucket": "near_miss", "topic": "isolation-only leg training"},

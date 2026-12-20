@@ -1,5 +1,5 @@
 {
- "about": "Planner-style one-line notes on each newly answered question (v9 + claim check + referral, production settings), written by Claude from the answer and its cited passages, for Bhaskar to confirm. relevant / weak / wrong population / unsupported / gap only (the answer only says the passages don't cover it).",
+ "about": "Planner-style one-line notes on each newly answered question (v9 + claim check + referral, production settings), written by an LLM from the answer and its cited passages, for Bhaskar to confirm. relevant / weak / wrong population / unsupported / gap only (the answer only says the passages don't cover it).",
  "b": {
   "G038": "relevant; the 12% figure is another study reported by ralston_2017, framed as 'a study' (doubtful, minor)",
   "G045": "relevant; adds 'volume' to the passage's 'practice of the task' (doubtful, minor)",

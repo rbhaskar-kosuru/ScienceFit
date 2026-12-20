@@ -34,11 +34,11 @@ evals/runs/
 # Tests
 .pytest_cache/
 
-# Claude Code (keep private)
+# Local notes (keep private)
 CLAUDE.md
 .claude/
 
-# Claude handoff files
+# Handoff files (local)
 handoff/
 
 # Next.js page (web/): dependencies, build output, local env (web/.env.example stays tracked)
