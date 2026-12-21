@@ -220,7 +220,7 @@ ScienceFit/
 │   ├── migrate.py       # copy index to a server
 │   ├── config.py        # all settings
 │   ├── model_bench.py   # score a model as checker or judge
-│   └── eval_*.py        # retrieval, chunking, refusal, coverage, claim-check, judge, answer evals
+│   └── eval_*.py        # retrieval, chunking, refusal, coverage, claim-check, judge, answer evals, v9 relabel
 ├── web/                 # Next.js chat page (Vercel)
 ├── app.py               # Streamlit UI (local)
 ├── evals/               # smoke (local and live), safety, injection, retrieval evals
