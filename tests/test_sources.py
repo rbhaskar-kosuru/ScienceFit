@@ -74,7 +74,7 @@ def test_labels_are_per_paper_and_chunks_carry_their_flag(monkeypatch):
 def test_refused_answers_are_unchanged():
     refused = RAG(FakeStore([hit("a_2020", secondhand=True)]), FakeReranker([-10.0]), None).ask("How many sets?")
     assert refused == {"answer": rag.NO_EVIDENCE, "refused": True, "sources": [], "unverified_citations": [],
-                       "no_citations": False}
+                       "no_citations": False, "reply_type": "no_evidence"}
 
 
 # --- API schema ---
@@ -95,7 +95,8 @@ def api():
 
 def test_ask_returns_evidence_per_source_and_secondhand_per_chunk(api):
     body = api.post("/ask", json={"question": "How many sets?"}).json()
-    assert set(body) == {"answer", "refused", "sources", "unverified_citations", "no_citations"}
+    assert set(body) == {"answer", "refused", "sources", "unverified_citations", "no_citations", "reply_type"}
+    assert body["reply_type"] == "answer"
     for src in body["sources"]:
         assert src["evidence"] in EVIDENCE and isinstance(src["secondhand_passage"], bool)
         assert all(set(c) == {"index", "section", "secondhand"} and isinstance(c["secondhand"], bool)

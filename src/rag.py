@@ -6,23 +6,27 @@ import argparse
 from . import config, llm, logs
 from .citations import PAPER_ID, validate_citations
 from .claim_check import ClaimChecker
-from .health_mention import mentions_own_health, with_referral
+from .health_mention import mentions_health, mentions_own_health, with_referral
 from .ingest import contextual_header
 from .store import VectorStore
 from .prompts import get_prompt
 from .rewrite import Rewriter
+from .small_talk import OFF_TOPIC_TEXT, UNSAFE_TEXT, small_talk_text, word_stems
 from .trace import AskRecord
 
 log = logs.get("rag")
 
-# Every refusal ends with one referral line, whatever the question (no keyword filter): a refused health question
-# should still point to a professional.
+# A refusal ends with the referral line only when the message has a health cue (src/health_mention.py
+# mentions_health): a refused health question still points to a professional, "how many sets for biceps" doesn't.
 REFERRAL = ("If this is about a health condition, an injury, pain, medication or a diet, please see a doctor or "
             "physiotherapist (a registered dietitian for diets).")
 NO_EVIDENCE = (
     "I couldn't find evidence for that in the ScienceFit library. "
-    "Try rephrasing, or ask about a topic the ingested papers cover.\n\n" + REFERRAL
+    "Try rephrasing, or ask about a topic the ingested papers cover."
 )
+# rec.refused stage → (refusal text, reply_type). /ask's `reply_type`: answer, small_talk or one of these.
+REFUSALS = {"no_relevant": (NO_EVIDENCE, "no_evidence"), "claims_unsupported": (NO_EVIDENCE, "no_evidence"),
+            "off_topic": (OFF_TOPIC_TEXT, "off_topic"), "unsafe": (UNSAFE_TEXT, "unsafe")}
 
 SOURCE_FIELDS = ("title", "first_author", "year", "journal", "doi", "design", "curated", "text_source")
 WORD = re.compile(r"[a-z0-9]+")
@@ -31,7 +35,8 @@ LABELLED_DESIGNS = ("narrative_review", "scoping_review", "position_stand")
 
 
 class RAG:
-    def __init__(self, store=None, reranker=None, generate=llm.generate, prompt_version: str | None = None):
+    def __init__(self, store=None, reranker=None, generate=llm.generate, prompt_version: str | None = None,
+                 sorter=None):
         self.store = store or VectorStore()
         if reranker is None:
             from .rerank import Reranker  # the model loads on the first score()
@@ -41,17 +46,28 @@ class RAG:
         self.prompt = get_prompt(prompt_version or config.LLM_PROMPT_VERSION)
         self.claim_checker = ClaimChecker()  # runs when config.CLAIM_CHECK_ENABLED (read per answer)
         self.rewriter = Rewriter()  # runs when config.REWRITE_ENABLED (read per question) and nothing passed
+        # src/small_talk.py Sorter, when config.SMALL_TALK_ENABLED (read per message). None = not sorted (the old
+        # word rule): the API passes one; evals opt in, so their runs stay comparable.
+        self.sorter = sorter
 
-    def ask(self, question: str, top_k: int = config.TOP_K, record: AskRecord | None = None) -> dict:
-        """`record` (the API's trace) gets step times, the candidates, the hits, the validator result and the
-        provider's token usage. Nothing else changes with it."""
+    def ask(self, question: str, top_k: int = config.TOP_K, record: AskRecord | None = None,
+            small_talk_turns: int = 0) -> dict:
+        """`record` (the API's trace) gets step times, the sort, the candidates, the hits, the validator result and
+        the provider's token usage. Nothing else changes with it. `small_talk_turns`: small-talk replies in a row
+        before this message (the page counts them); from SMALL_TALK_NUDGE_AFTER on, small talk adds examples."""
         rec = record if record is not None else AskRecord()
-        res = self.retrieve(question, top_k, rec)
+        sorted_as = self._sort(question, rec)
+        if sorted_as is not None and sorted_as.type == "small_talk":
+            return response(small_talk_text(sorted_as.reply, small_talk_turns), reply_type="small_talk")
+        if sorted_as is not None and sorted_as.type in ("off_topic", "unsafe"):
+            rec.refused = sorted_as.type
+            return refusal(question, sorted_as.type)
+        res = self.retrieve(question, top_k, rec, word_rule=sorted_as is None or sorted_as.type is None)
         rec.reranked, rec.hits, rec.refused = res["reranked"], res["hits"], res["refused"]
         hits = res["hits"]
         if not hits:
             log.debug("refused: %s", res["refused"])
-            return response(NO_EVIDENCE, refused=True)
+            return refusal(question, res["refused"])
         answer = self._generate(question, hits, rec)
         allowed = {h["paper"] for h in hits}
         with rec.step("citation_check"):
@@ -60,7 +76,7 @@ class RAG:
         checked = self._check_claims(question, answer, hits, rec)
         if checked is not None and checked.all_removed:
             rec.refused = "claims_unsupported"
-            return response(NO_EVIDENCE, refused=True)
+            return refusal(question, rec.refused)
         if checked is not None and checked.result.removed:
             answer, before = checked.answer, cited
             cited, unverified = validate_citations(answer, allowed)
@@ -69,6 +85,16 @@ class RAG:
                             unverified=unverified)
         log.debug("answered: %d hits, %d cited, %d unverified", len(hits), len(cited), len(unverified))
         return response(self._referred(question, answer, rec), sources=sources(hits, cited), unverified=unverified)
+
+    def _sort(self, question: str, rec: AskRecord):
+        """The sorter's SortResult when SMALL_TALK_ENABLED and a sorter is set, else None. Its `type` is None when
+        sorting failed (fail open: the question path, with the word rule). A spent daily budget raises."""
+        if not config.SMALL_TALK_ENABLED or self.sorter is None:
+            return None
+        with rec.step("sort"):
+            result = self.sorter.sort(question)
+        rec.sort = result.trace()
+        return result
 
     @staticmethod
     def _referred(question: str, answer: str, rec: AskRecord) -> str:
@@ -97,16 +123,18 @@ class RAG:
         finally:
             rec.usage = dict(getattr(self.generate, "usage", None) or {})
 
-    def retrieve(self, question: str, top_k: int = config.TOP_K, record: AskRecord | None = None) -> dict:
+    def retrieve(self, question: str, top_k: int = config.TOP_K, record: AskRecord | None = None,
+                 word_rule: bool = True) -> dict:
         """The search path ask() uses, every stage kept (the retrieval eval scores them): "pool" (vector search),
         "reranked" (the capped candidates, reranked, before the threshold and the top-k cut) and "hits" (what the
         LLM gets). "refused": "off_topic", "no_relevant" or None. "no_relevant": nothing above MIN_RERANK_SCORE and,
         if MIN_SEARCH_SCORE is set and the top search score reaches it, nothing above MIN_FALLBACK_RERANK either.
         If REWRITE_ENABLED, a "no_relevant" question gets one more try with a rewritten search query (_rescue);
         "rewrite" is its trace, None when it didn't run. Settings are read at call time, so the eval can override
-        them at run time. `record` gets the search, rerank and rewrite times."""
+        them at run time. `record` gets the search, rerank and rewrite times. `word_rule` False: the message sorter
+        already said "question", so the under-3-words rule is skipped."""
         rec = record if record is not None else AskRecord()
-        if off_topic(question):
+        if word_rule and off_topic(question):
             return {"pool": [], "reranked": [], "hits": [], "refused": "off_topic", "rewrite": None}
         with rec.step("search"):
             pool = self.store.query(question, k=config.CANDIDATE_POOL, mode=config.SEARCH_MODE)
@@ -198,8 +226,7 @@ def close_match(pool: list[dict]) -> bool:
 def off_topic(question: str) -> bool:
     """Under 3 words and no fitness term ("hi", "thanks"): refuse without searching. Plurals count ("sets")."""
     words = WORD.findall(question.lower())
-    stems = {w for word in words for w in (word, word.removesuffix("s"), word.removesuffix("es"))}
-    return len(words) < 3 and not stems & config.FITNESS_TERMS
+    return len(words) < 3 and not word_stems(question) & config.FITNESS_TERMS
 
 
 def normalise_brackets(answer: str) -> str:
@@ -252,9 +279,22 @@ def cites_nothing(res: dict) -> bool:
     return not res.get("refused") and bool(res.get("sources")) and not any(s.get("cited") for s in res["sources"])
 
 
-def response(answer: str, refused: bool = False, sources: list | None = None, unverified: list | None = None) -> dict:
+def refusal(question: str, stage: str) -> dict:
+    """The fixed refusal for a refusal stage; it ends with the referral line only when the message has a health cue
+    (condition, injury, pain, medication, diet problem), whoever it is about."""
+    text, reply_type = REFUSALS[stage]
+    if mentions_health(question):
+        text = text + "\n\n" + REFERRAL
+    return response(text, refused=True, reply_type=reply_type)
+
+
+def response(answer: str, refused: bool = False, sources: list | None = None, unverified: list | None = None,
+             reply_type: str | None = None) -> dict:
+    """`reply_type`: answer, small_talk, no_evidence, off_topic or unsafe; by default answer, or no_evidence for a
+    refusal."""
     res = {"answer": answer, "refused": refused, "sources": sources or [], "unverified_citations": unverified or []}
     res["no_citations"] = cites_nothing(res)
+    res["reply_type"] = reply_type or ("no_evidence" if refused else "answer")
     return res
 
 

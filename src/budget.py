@@ -56,9 +56,9 @@ def usage_tokens(usage: dict) -> int:
     return sum(p for p in parts if isinstance(p, int))
 
 
-def estimate_tokens(system: str, prompt: str) -> int:
-    """Upper bound for one call: the prompt at CHARS_PER_TOKEN plus the output cap."""
-    output = config.LLM_MAX_TOKENS or DEFAULT_OUTPUT_RESERVE
+def estimate_tokens(system: str, prompt: str, output: int | None = None) -> int:
+    """Upper bound for one call: the prompt at CHARS_PER_TOKEN plus the output cap (`output`, else the answer's)."""
+    output = output or config.LLM_MAX_TOKENS or DEFAULT_OUTPUT_RESERVE
     return math.ceil((len(system) + len(prompt)) / CHARS_PER_TOKEN) + output
 
 
@@ -133,8 +133,10 @@ class BudgetedGenerate:
     failure). With no budget it just calls the LLM. `usage` is the provider's token report for this thread's last
     call ({} if none): up to MAX_CONCURRENT_ANSWERS calls share one instance, each in its own request thread."""
 
-    def __init__(self, budget: DailyBudget | None, client_factory: Callable[[], LLMClient] = LLMClient):
-        self.budget, self.client_factory = budget, client_factory
+    def __init__(self, budget: DailyBudget | None, client_factory: Callable[[], LLMClient] = LLMClient,
+                 output_reserve: int | None = None):
+        """`output_reserve`: the output cap this client sends (the sorter's), else the answer's."""
+        self.budget, self.client_factory, self.output_reserve = budget, client_factory, output_reserve
         self._local = threading.local()
 
     @property
@@ -144,7 +146,7 @@ class BudgetedGenerate:
     def __call__(self, system: str, prompt: str) -> str:
         self._local.usage = {}
         client = self.client_factory()
-        reservation = self.budget.reserve(estimate_tokens(system, prompt)) if self.budget else None
+        reservation = self.budget.reserve(estimate_tokens(system, prompt, self.output_reserve)) if self.budget else None
         try:
             return client.generate(system, prompt)
         finally:
@@ -153,7 +155,12 @@ class BudgetedGenerate:
                 self.budget.correct(reservation, usage_tokens(client.last_usage))
 
 
-def make_generate(client) -> BudgetedGenerate:
-    """`client` is the store's Qdrant client. LLM_DAILY_TOKEN_BUDGET blank → no budget."""
+def make_budget(client) -> DailyBudget | None:
+    """`client` is the store's Qdrant client. LLM_DAILY_TOKEN_BUDGET blank → no budget. One per process: the answer
+    and the message sorter share it (and its lock)."""
     limit = config.LLM_DAILY_TOKEN_BUDGET
-    return BudgetedGenerate(DailyBudget(client, limit) if limit else None)
+    return DailyBudget(client, limit) if limit else None
+
+
+def make_generate(client) -> BudgetedGenerate:
+    return BudgetedGenerate(make_budget(client))

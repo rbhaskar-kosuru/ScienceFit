@@ -161,3 +161,10 @@ def mem_store():
             store.create(name)
         return store
     return make
+
+
+@pytest.fixture(autouse=True)
+def no_eval_pacing(monkeypatch):
+    """Eval calls are paced 10 a minute per model (eval_claim_check.pace); fakes never need to wait."""
+    from src import eval_claim_check
+    monkeypatch.setattr(eval_claim_check, "CALL_GAP", 0.0)

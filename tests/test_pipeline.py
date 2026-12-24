@@ -44,7 +44,7 @@ def test_refuses_without_calling_llm_when_nothing_is_relevant():
               lambda system, prompt: calls.append(prompt) or "unused")
     res = rag.ask("How many sets for hypertrophy?")
     assert res == {"answer": NO_EVIDENCE, "refused": True, "sources": [], "unverified_citations": [],
-                   "no_citations": False}
+                   "no_citations": False, "reply_type": "no_evidence"}
     assert calls == []
 
 

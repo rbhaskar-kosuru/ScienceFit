@@ -29,8 +29,15 @@ function replaceMessage(chat: Chat, message: BotMessage): Chat {
 
 type WakeControl = { awake: { current: boolean }; setWaking: (waking: boolean) => void };
 
+/** Small-talk replies in a row before the next question: +1 after one, 0 after any other reply, unchanged after an
+ * error (no reply type). Only this count goes to the API, never the conversation. */
+export function nextSmallTalkTurns(turns: number, bot: BotMessage): number {
+  if (bot.status !== "answer") return turns;
+  return bot.data.reply_type === "small_talk" ? turns + 1 : 0;
+}
+
 /** Wakes the API if needed, then asks. Returns the finished bot message. */
-async function runQuestion(question: string, botId: string, wake: WakeControl): Promise<BotMessage> {
+async function runQuestion(question: string, botId: string, wake: WakeControl, turns = 0): Promise<BotMessage> {
   if (!wake.awake.current) {
     const result = await waitForHealth(() => wake.setWaking(true));
     wake.setWaking(false);
@@ -38,7 +45,7 @@ async function runQuestion(question: string, botId: string, wake: WakeControl): 
     if (result === "timeout") return { id: botId, role: "bot", status: "error", text: MESSAGES.wakeTimeout };
     wake.awake.current = true;
   }
-  const result = await askQuestion(question);
+  const result = await askQuestion(question, turns);
   if (result.kind === "answer") return { id: botId, role: "bot", status: "answer", data: result.data };
   if (needsWake(result.error)) wake.awake.current = false;
   return { id: botId, role: "bot", status: "error", text: errorMessage(result.error) };
@@ -52,6 +59,7 @@ export function useChats() {
   const awake = useRef(false);
   // Bumped by New chat: a question from an older chat no longer controls the busy state.
   const generation = useRef(0);
+  const smallTalkTurns = useRef(0);
 
   const ask = useCallback(async (question: string) => {
     const botId = newId("bot");
@@ -61,7 +69,8 @@ export function useChats() {
       { id: newId("user"), role: "user", text: question },
       { id: botId, role: "bot", status: "pending" },
     ])));
-    const bot = await runQuestion(question, botId, { awake, setWaking });
+    const bot = await runQuestion(question, botId, { awake, setWaking }, smallTalkTurns.current);
+    if (generation.current === mine) smallTalkTurns.current = nextSmallTalkTurns(smallTalkTurns.current, bot);
     setState((s) => updateActive(s, (chat) => replaceMessage(chat, bot)));
     if (generation.current === mine) setBusy(false);
   }, []);
@@ -69,6 +78,7 @@ export function useChats() {
   /** Clears the thread (no history kept). An answer still on its way is dropped: its message is gone. */
   const newChat = useCallback(() => {
     generation.current += 1;
+    smallTalkTurns.current = 0;
     setState(firstChat());
     setBusy(false);
     setWaking(false);

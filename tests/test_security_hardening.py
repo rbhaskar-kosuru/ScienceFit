@@ -81,7 +81,7 @@ def test_real_concurrent_requests_the_4th_is_busy(monkeypatch):
     inside, release = threading.Semaphore(0), threading.Event()
 
     class BlockingRAG:
-        def ask(self, question, top_k, record=None):
+        def ask(self, question, top_k, record=None, small_talk_turns=0):
             inside.release()
             release.wait(5)
             return {"answer": "ok", "refused": False, "sources": [], "unverified_citations": [], "no_citations": False}
@@ -107,7 +107,7 @@ def test_real_concurrent_requests_the_4th_is_busy(monkeypatch):
 
 def test_a_failed_answer_gives_its_slot_back(monkeypatch):
     class Failing:
-        def ask(self, question, top_k, record=None):
+        def ask(self, question, top_k, record=None, small_talk_turns=0):
             raise RuntimeError("boom")
     monkeypatch.setattr(api, "limiter", limiter(per_minute=0, per_day=0))
     monkeypatch.setattr(api, "slots", api.AnswerSlots(1))

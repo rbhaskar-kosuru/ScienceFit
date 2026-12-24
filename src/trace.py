@@ -149,7 +149,8 @@ def read_traces(path: Path) -> list[dict]:
 
 # --- API: one ask_trace line per /ask (L1, L4) ---
 
-STEPS = ("search", "rerank", "rewrite", "rewrite_search", "rewrite_rerank", "llm", "citation_check", "claim_check")
+STEPS = ("sort", "search", "rerank", "rewrite", "rewrite_search", "rewrite_rerank", "llm", "citation_check",
+         "claim_check")
 _write_lock = threading.Lock()
 
 
@@ -187,7 +188,7 @@ def _rss_peak() -> float | None:
 class AskRecord:
     """What RAG.ask() fills in for the trace: step times (ms), the reranked candidates, the hits sent to the LLM, the
     refusal stage, the validator result, the provider's token usage, the claim check, the question rewrite and whether
-    the referral line was added."""
+    the referral line was added and the message sort."""
     steps: dict = field(default_factory=dict)
     reranked: list = field(default_factory=list)
     hits: list = field(default_factory=list)
@@ -197,6 +198,7 @@ class AskRecord:
     claim_check: dict | None = None  # src/claim_check.py CheckResult.trace(); None when the check didn't run
     referral_added: bool = False     # the referral line was appended to an answer (src/health_mention.py)
     rewrite: dict | None = None      # src/rewrite.py RewriteResult.trace(); None when the rewrite didn't run
+    sort: dict | None = None         # src/small_talk.py SortResult.trace() (type, time, tokens, error); None: unsorted
 
     @contextmanager
     def step(self, name: str) -> Iterator[None]:
@@ -219,7 +221,7 @@ class AskTrace:
     top_k: int | None = None
     collection: str | None = None
     prompt_hash: str | None = None
-    outcome: str | None = None         # answered, refused:no_evidence, busy, rate_limited, daily_limit, llm_error…
+    outcome: str | None = None         # answered, small_talk, refused:…, busy, rate_limited, daily_limit, …
     reason: str | None = None          # detail: which limit, which error type (never the message)
     status: int | None = None          # HTTP status of the reply
     answer: str | None = None
@@ -247,7 +249,7 @@ def ask_fields(trace: AskTrace) -> dict:
             "question": trace.question, "top_k": trace.top_k, "collection": trace.collection,
             "outcome": trace.outcome, "reason": trace.reason, "status": trace.status, "answer": trace.answer,
             "validator": rec.validator, "claim_check": rec.claim_check, "rewrite": rec.rewrite,
-            "referral_added": rec.referral_added, "chunks": [asdict(c) for c in chunks],
+            "sort": rec.sort, "referral_added": rec.referral_added, "chunks": [asdict(c) for c in chunks],
             "timings_ms": timings(trace),
             "tokens_in": rec.usage.get("prompt_tokens"), "tokens_out": rec.usage.get("completion_tokens"),
             "memory_mb": memory_mb(), "truncated": False}

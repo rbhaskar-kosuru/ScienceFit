@@ -67,6 +67,22 @@ def smoke_questions() -> list[dict]:
 
 # --- cached checker (evals and run_guardrails) ---
 
+# Groq's free plan: 10 requests a minute per model, organization-wide (Dec 14, 2026). Real eval calls to one model
+# (the claim check and the message sorter share gpt-oss-20b) start at least this far apart.
+CALL_GAP = 6.5
+_last_call: dict[str, float] = {}
+
+
+def pace(model: str, sleep=time.sleep, clock=time.monotonic) -> None:
+    """Wait until CALL_GAP seconds have passed since the last real eval call to `model`."""
+    last = _last_call.get(model)
+    if last is not None:
+        wait = CALL_GAP - (clock() - last)
+        if wait > 0:
+            sleep(wait)
+    _last_call[model] = clock()
+
+
 class CachedChecker:
     """A claim_check client: generate(system, prompt) cached by model + messages; `last_usage` and `latency_ms` are
     the real call's (also kept in the cache, so a cache hit reports the measured values with `cached` True)."""
@@ -97,6 +113,7 @@ class CachedChecker:
         return hit["raw"]
 
     def _call(self, system: str, prompt: str) -> dict:
+        pace(self.model)
         t0 = time.perf_counter()
         raw = self.client.generate(system, prompt)
         latency = round((time.perf_counter() - t0) * 1000, 1)

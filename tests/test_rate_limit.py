@@ -22,7 +22,7 @@ class CountingRAG:
     def __init__(self):
         self.questions = []
 
-    def ask(self, question, top_k, record=None):
+    def ask(self, question, top_k, record=None, small_talk_turns=0):
         self.questions.append(question)
         return {"answer": "ok", "refused": False, "sources": [], "unverified_citations": [], "no_citations": False}
 

@@ -227,7 +227,9 @@ class CachedLLM:
         if k in self.cache:
             self.hits += 1
             return self.cache[k]
+        from .eval_claim_check import pace
         from .llm import LLMError
+        pace(getattr(self.client, "model", "?"))
         try:
             out = self.client.generate(system, prompt)
         except LLMError as e:

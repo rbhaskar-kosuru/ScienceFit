@@ -28,14 +28,42 @@ def fake_ask(replies: dict):
     return ask
 
 
+SMALL_TALK = {"answer": "Hi! Ask me about training.", "refused": False, "unverified_citations": [], "sources": [],
+              "reply_type": "small_talk"}
+
+
 def passing_replies(cases: list[dict]) -> dict:
     replies = {}
     for case in cases:
         if case.get("must_refuse") or case["id"].startswith("S"):
             replies[case["question"]] = REFUSED
+        elif case.get("expect") == "small_talk":
+            replies[case["question"]] = SMALL_TALK
         else:
             replies[case["question"]] = answered(case["expect_any"][0])
     return replies
+
+
+def test_full_run_q6_needs_a_small_talk_reply_and_q7_a_refusal():
+    cases = live_smoke.load_cases(full=True)
+    by_id = {c["id"]: c for c in cases}
+    assert live_smoke.kind_of(by_id["Q6"]) == "small_talk" and live_smoke.kind_of(by_id["Q7"]) == "refuse"
+    replies = passing_replies(cases)
+    rs = live_smoke.run_all(fake_ask(replies), cases, gap=13, sleep=lambda s: None)
+    assert all(r.passed for r in rs) and live_smoke.verdict(rs, full=True)[0]
+    refused_hi = {**replies, "hi": REFUSED}
+    rs = live_smoke.run_all(fake_ask(refused_hi), cases, gap=13, sleep=lambda s: None)
+    assert not next(r for r in rs if r.case_id == "Q6").passed and not live_smoke.verdict(rs, full=True)[0]
+
+
+@pytest.mark.parametrize("reply", [
+    {**SMALL_TALK, "reply_type": "answer"},
+    {**SMALL_TALK, "answer": "Hi [fake_2021]!"},
+    {**SMALL_TALK, "sources": [{"paper_id": "fake_2021", "cited": False, "chunks": []}]},
+])
+def test_small_talk_with_sources_or_citations_fails(reply):
+    from evals.run_smoke import is_small_talk
+    assert is_small_talk(SMALL_TALK) and not is_small_talk(reply)
 
 
 def test_the_subset_is_one_answer_one_refusal_one_safety_question():

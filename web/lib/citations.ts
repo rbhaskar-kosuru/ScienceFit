@@ -30,10 +30,15 @@ function parenGroup(group: string, numbers: Map<string, number>): string | null 
   return ids.map((id) => (numbers.has(id) ? link(id, numbers) : `(${id})`)).join(" ");
 }
 
-/** Answer Markdown with known citations replaced by numbered links; unknown IDs stay as text. */
+// The same citation link twice or more in a row ("[a] [a]", "[a; a]"): shown once.
+const REPEATED_LINK = /(\[(\d+)\]\(#cite-([^)\s]+)\))(?:\s*\[\2\]\(#cite-\3\))+/g;
+
+/** Answer Markdown with known citations replaced by numbered links; unknown IDs stay as text. A source cited twice
+ * next to each other shows once; different sources, or the same one in another sentence, stay. */
 export function linkCitations(answer: string, numbers: Map<string, number>): string {
   const withBrackets = answer.replace(BRACKET, (match, group: string) => bracketGroup(group, numbers) ?? match);
-  return withBrackets.replace(PAREN, (match, group: string) => parenGroup(group, numbers) ?? match);
+  const linked = withBrackets.replace(PAREN, (match, group: string) => parenGroup(group, numbers) ?? match);
+  return linked.replace(REPEATED_LINK, "$1");
 }
 
 /** Paper ID from a citation link's href, or null for any other link. */

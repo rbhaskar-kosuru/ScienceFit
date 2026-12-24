@@ -92,7 +92,7 @@ SECRET = "test-shared-secret-789"
 
 
 class FakeRAG:
-    def ask(self, question, top_k, record=None):
+    def ask(self, question, top_k, record=None, small_talk_turns=0):
         return {"answer": f"echo {question}", "refused": False, "sources": [], "unverified_citations": [],
                 "no_citations": False}
 

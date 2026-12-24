@@ -85,16 +85,17 @@ export function visitorIp(headers: Headers): string | null {
 }
 
 /**
- * POST /ask with only {question}; `wasAsleep` comes from a health check made just before. `clientIp` goes in
- * X-ScienceFit-Client-IP, which the API uses only because the request also carries the shared secret.
+ * POST /ask with {question, small_talk_turns}; `wasAsleep` comes from a health check made just before. `clientIp`
+ * goes in X-ScienceFit-Client-IP, which the API uses only because the request also carries the shared secret.
  */
 export async function askUpstream(
-  question: string, config: UpstreamConfig, wasAsleep: boolean, clientIp: string | null = null,
+  question: string, config: UpstreamConfig, wasAsleep: boolean, clientIp: string | null = null, smallTalkTurns = 0,
 ): Promise<UpstreamResult> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (config.secret) headers["X-API-Secret"] = config.secret;
   if (clientIp) headers[CLIENT_IP_HEADER] = clientIp;
-  const init: RequestInit = { method: "POST", headers, body: JSON.stringify({ question }) };
+  const body = JSON.stringify({ question, small_talk_turns: smallTalkTurns });
+  const init: RequestInit = { method: "POST", headers, body };
   const first = await callOnce("/ask", init, config);
   if (!shouldRetry(first, wasAsleep)) return first;
   return callOnce("/ask", init, config);

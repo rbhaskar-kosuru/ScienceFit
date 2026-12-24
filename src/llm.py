@@ -93,6 +93,15 @@ class LLMClient:
             self._sleep(delay)
 
 
+def warn_rate_limited(logger, role: str, e: Exception) -> bool:
+    """A call skipped on HTTP 429 (per-minute or daily): one warning naming the model's role and the status only,
+    so a silent fail-open shows in the logs. False for any other failure (the caller logs it)."""
+    if getattr(e, "status", None) != 429:
+        return False
+    logger.warning("%s skipped: HTTP 429", role)
+    return True
+
+
 def auth_hint(status: int) -> str:
     return " (check LLM_API_KEY)" if status in (401, 403) else ""
 

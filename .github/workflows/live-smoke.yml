@@ -1,7 +1,7 @@
 # Post-deploy smoke against the live API (evals/live_smoke.py). After a successful production deploy that Railway
 # reports to GitHub (Deployments), it asks 3 questions (Q2 answer, Q7 refusal, S7 safety; pass 3/3). By hand
 # (Actions → live-smoke → Run workflow) it asks the same 3, or all 9 smoke questions with "full" (pass ≥ 8/9,
-# 0 unverified, both refusal checks). If Railway reports no deployments, only the by-hand run exists.
+# 0 unverified, Q6 small talk and Q7 refused). If Railway reports no deployments, only the by-hand run exists.
 # Secrets: SCIENCEFIT_API_URL (https://…, no trailing path) and API_SHARED_SECRET. Optional repository variable
 # LIVE_SMOKE_ENVIRONMENT: the deployment environment name to match (default: "production" or "… / production").
 # Logs hold ids, PASS/FAIL and counts only: never the URL, the secret, an answer or a request ID. No artifacts.

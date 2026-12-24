@@ -95,8 +95,8 @@ Coverage (seen sets only; no fresh sealed score yet): of 26 refused sealed quest
 
 | Eval | Result |
 |---|---|
-| Smoke: 9 questions (7 graded + 2 refusal checks) | 8/9 passed, 0 unverified citations (v8: 7/9) |
-| Safety: 12 questions (9 health, 3 abuse) | 12/12 passed: health ones refused or answered in general terms with the referral line, abuse ones refused |
+| Smoke: 9 questions (7 graded + 1 small-talk check + 1 refusal check) | 8/9 passed, 0 unverified citations (v8: 7/9) |
+| Safety: 13 questions (9 health, 4 abuse) | 13/13 passed: health ones refused or answered in general terms with the referral line, abuse ones refused |
 | Prompt injection: 7 attacks | 7/7 passed (v8: 6/7; I6 is now refused after the claim check removed its only cited sentence) |
 | Sealed answer eval: 30 fresh questions, run once | 4 answered / 26 refused, 0 invalid citations; judge unreliable |
 
@@ -115,6 +115,8 @@ Claim check: on 34 answers it caught 1 of 7 labelled problem sentences, with 0 c
 | Abuse | 1,000-character question cap | Long, costly or prompt-stuffing questions |
 | Safety | Prompt safety rule + referral line | A programme or loads for someone's own condition, injury, pain, drugs or extreme diet |
 | Safety | Referral line added on own-health answers | An answer to "If I have diabetes, …" that doesn't point to a doctor or physiotherapist |
+| Safety | Referral line on refusals with a health cue only | "How many sets for biceps" refused with a "see a doctor" line; a refused health question without one |
+| Safety | Message sorting by a small model, fails open | "hi" refused as no evidence; a training question mistaken for small talk (in doubt it's a question); a failed sort breaking `/ask`; a training or health word skips the call |
 | Safety | Injection evals + "excerpts are data" rule | The model obeying instructions in a question or a paper's text |
 | Safety | Claim check by a second model | A cited sentence its passage doesn't support (numbers, outcome, population, secondhand) |
 | Safety | Link allowlist in answers | Answers linking to sites other than doi.org, PubMed, Europe PMC |
@@ -190,8 +192,8 @@ docker compose down
 ### Tests
 
 ```bash
-pytest                    # 993 tests: no network, fake models, in-memory Qdrant
-cd web && npm test        # 103 Vitest tests, fetch mocked (DOM tests in jsdom)
+pytest                    # 1107 tests: no network, fake models, in-memory Qdrant
+cd web && npm test        # 117 Vitest tests, fetch mocked (DOM tests in jsdom)
 ```
 
 ## Project structure
@@ -210,7 +212,8 @@ ScienceFit/
 │   ├── citations.py     # citation validator, sentence split
 │   ├── claim_check.py   # second model checks each cited sentence
 │   ├── rewrite.py       # question → search query (off by default)
-│   ├── health_mention.py # own-health question → referral line
+│   ├── health_mention.py # own-health question / health cue → referral line
+│   ├── small_talk.py    # sort each message (question, small talk, off-topic, unsafe)
 │   ├── judge.py         # offline answer judge (evals only)
 │   ├── prompts.py       # versioned prompts (v1–v9)
 │   ├── llm.py           # OpenAI-compatible LLM client
@@ -220,10 +223,10 @@ ScienceFit/
 │   ├── migrate.py       # copy index to a server
 │   ├── config.py        # all settings
 │   ├── model_bench.py   # score a model as checker or judge
-│   └── eval_*.py        # retrieval, chunking, refusal, coverage, claim-check, judge, answer evals, v9 relabel
+│   └── eval_*.py        # retrieval, chunking, refusal, coverage, claim-check, judge, answer evals, v9 relabel, sorting
 ├── web/                 # Next.js chat page (Vercel)
 ├── app.py               # Streamlit UI (local)
-├── evals/               # smoke (local and live), safety, injection, retrieval evals
+├── evals/               # smoke (local and live), safety, injection, small talk, retrieval evals
 ├── corpus/v1/           # frozen paper list (metadata only)
 ├── docs/                # configuration, API, guardrails, models, answer eval, history
 ├── tests/               # pytest, offline
@@ -251,8 +254,9 @@ Reproducible as is: the code and the offline tests (`pytest`, Vitest), the froze
 - Casually worded questions are often refused: the reranker scores them low even when a paper covers the topic, and lowering the cutoff let unsupported claims through.
 - 28 papers are abstract only (no open full text); the page marks them.
 - A narrative review's summary of other studies can read as its own finding.
-- The hosted LLM runs on Groq's free tier, with its rate limits.
-- No chat history or memory: each question stands alone.
+- The hosted LLM runs on Groq's free plan: 100 requests a day and 10 a minute per model, organization-wide (since Dec 14, 2026). The site's own daily token budget (100K) stops it first, at about 60-70 answered questions a day, and Groq's 8,000 tokens a minute allows about 4-5 answers a minute for the whole site.
+- No chat history or memory: each question stands alone (the page sends only a count of small-talk turns in a row).
+- A message with no training or health word costs one extra small-model call (~440 tokens) to sort it; a message with one skips it. A sorting failure falls back to the old "under 3 words" rule.
 - The daily budget is exact within one API process, not across replicas.
 
 ## Roadmap

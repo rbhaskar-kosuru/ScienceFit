@@ -2,7 +2,7 @@ import { cachedHealth } from "@/lib/server/healthCache";
 import {
   apiCode, askUpstream, ASK_TIMEOUT_MS, readConfig, visitorIp, type UpstreamResult,
 } from "@/lib/server/upstream";
-import { MAX_QUESTION_CHARS, type RouteError } from "@/lib/routeErrors";
+import { clampTurns, MAX_QUESTION_CHARS, type RouteError } from "@/lib/routeErrors";
 
 export const dynamic = "force-dynamic";
 // Vercel function limit (Hobby allows up to 300 s): a 5 s health check + two 70 s tries fit.
@@ -12,13 +12,16 @@ function fail(error: RouteError, status: number): Response {
   return Response.json({ error }, { status });
 }
 
-async function readQuestion(request: Request): Promise<string> {
+type Asked = { question: string; smallTalkTurns: number };
+
+/** The question and the page's small-talk counter (a whole number 0..MAX_SMALL_TALK_TURNS; anything else is 0). */
+async function readQuestion(request: Request): Promise<Asked> {
   try {
-    const body: unknown = await request.json();
-    const question = (body as { question?: unknown })?.question;
-    return typeof question === "string" ? question.trim() : "";
+    const body = (await request.json()) as { question?: unknown; small_talk_turns?: unknown } | null;
+    const question = typeof body?.question === "string" ? body.question.trim() : "";
+    return { question, smallTalkTurns: clampTurns(body?.small_talk_turns) };
   } catch {
-    return "";
+    return { question: "", smallTalkTurns: 0 };
   }
 }
 
@@ -48,12 +51,12 @@ function toResponse(result: UpstreamResult): Response {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const question = await readQuestion(request);
+  const { question, smallTalkTurns } = await readQuestion(request);
   if (!question) return fail("empty_question", 400);
   if (question.length > MAX_QUESTION_CHARS) return fail("too_long", 422);
   const config = readConfig(ASK_TIMEOUT_MS);
   if (!config) return fail("config", 500);
   // Shares guard 1's answer: an "ok" under 30 s old skips the API's /health (one call instead of two).
   const wasAsleep = !(await cachedHealth(config));
-  return toResponse(await askUpstream(question, config, wasAsleep, visitorIp(request.headers)));
+  return toResponse(await askUpstream(question, config, wasAsleep, visitorIp(request.headers), smallTalkTurns));
 }

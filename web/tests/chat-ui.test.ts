@@ -12,7 +12,8 @@ const ANSWER: AskResponse = { answer: "A made-up answer.", refused: false, sourc
 const REFUSED: AskResponse = { answer: "No strong evidence.", refused: true, sources: [], unverified_citations: [], no_citations: false };
 
 let askReply: AskResponse = ANSWER;
-const fetchMock = vi.fn((url: string) => {
+const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+  void init; // read by the small-talk counter test
   const body = url === "/api/ask" ? askReply : { status: "ok" };
   return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
 });
@@ -83,6 +84,31 @@ describe("State A → State B", () => {
     expect(document.querySelector(".msg")).toBeNull();
     expect(screen.queryByLabelText("New chat")).toBeNull();
     expect(document.activeElement).toBe(box());
+  });
+});
+
+describe("small-talk counter", () => {
+  const SMALL_TALK: AskResponse = { ...ANSWER, answer: "Hi!", reply_type: "small_talk" };
+  const sentTurns = () => fetchMock.mock.calls.filter(([url]) => url === "/api/ask")
+    .map(([, init]) => JSON.parse(String((init as RequestInit).body)).small_talk_turns);
+
+  it("sends the small-talk replies in a row; any other reply resets it; New chat resets it", async () => {
+    fetchMock.mockClear();
+    render(createElement(ChatApp));
+    askReply = SMALL_TALK;
+    await send("hi");
+    await send("how are you?");
+    askReply = ANSWER;
+    await send("how many sets?");
+    askReply = SMALL_TALK;
+    await send("thanks");
+    fireEvent.click(screen.getByLabelText("New chat"));
+    await send("hello again");
+    expect(sentTurns()).toEqual([0, 1, 2, 0, 0]);
+    // Only the question and the count go out: no earlier message or reply.
+    const bodies = fetchMock.mock.calls.filter(([url]) => url === "/api/ask")
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)));
+    expect(bodies.every((b) => Object.keys(b).sort().join() === "question,small_talk_turns")).toBe(true);
   });
 });
 

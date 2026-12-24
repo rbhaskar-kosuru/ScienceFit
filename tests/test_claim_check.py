@@ -99,7 +99,7 @@ def test_all_cited_sentences_removed_gives_the_normal_refusal(checking):
     rec = tr.AskRecord()
     res = make_rag(FakeChecker(unsupported={"S1", "S2", "S3"})).ask("How many sets?", record=rec)
     assert res == {"answer": NO_EVIDENCE, "refused": True, "sources": [], "unverified_citations": [],
-                   "no_citations": False}
+                   "no_citations": False, "reply_type": "no_evidence"}
     assert rec.refused == "claims_unsupported" and len(rec.claim_check["removed"]) == 3
 
 
@@ -160,7 +160,7 @@ def test_the_api_trace_has_the_claim_check_field(checking, monkeypatch, capsys):
     line = next(l for l in capsys.readouterr().out.splitlines() if l.startswith(tr.ASK_PREFIX))
     t = json.loads(line[len(tr.ASK_PREFIX):])
     assert r.status_code == 200 and set(r.json()) == {"answer", "refused", "sources", "unverified_citations",
-                                                       "no_citations"}
+                                                       "no_citations", "reply_type"}
     cc = t["claim_check"]
     assert (cc["model"], cc["checked"], cc["error"], cc["tokens_in"], cc["tokens_out"]) == ("fake-checker", 3, None,
                                                                                           120, 30)
