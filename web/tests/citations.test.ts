@@ -32,6 +32,21 @@ describe("linkCitations", () => {
     expect(linkCitations(text, numbers)).toBe(text);
   });
 
+  it("shows a source cited twice next to each other once", () => {
+    for (const text of ["A [alpha_2020] [alpha_2020].", "A [alpha_2020][alpha_2020].", "A [alpha_2020; alpha_2020].",
+      "A [alpha_2020] (alpha_2020)."]) {
+      expect(linkCitations(text, numbers)).toBe("A [1](#cite-alpha_2020).");
+    }
+  });
+
+  it("keeps different sources side by side, and the same source in different sentences", () => {
+    expect(linkCitations("A [alpha_2020] [beta_2019].", numbers)).toBe("A [1](#cite-alpha_2020) [2](#cite-beta_2019).");
+    expect(linkCitations("A [alpha_2020]. B [alpha_2020].", numbers))
+      .toBe("A [1](#cite-alpha_2020). B [1](#cite-alpha_2020).");
+    expect(linkCitations("A [alpha_2020] [beta_2019] [alpha_2020].", numbers))
+      .toBe("A [1](#cite-alpha_2020) [2](#cite-beta_2019) [1](#cite-alpha_2020).");
+  });
+
   it("keeps an unknown ID as text next to a known one", () => {
     expect(linkCitations("[alpha_2020, unknown_2001]", numbers))
       .toBe("[1](#cite-alpha_2020) [unknown_2001]");

@@ -35,15 +35,23 @@ afterEach(() => {
 });
 
 describe("POST /api/ask", () => {
-  it("forwards only the question and passes the answer through", async () => {
+  it("forwards only the question and the small-talk count, and passes the answer through", async () => {
     askMock.mockResolvedValueOnce(reply(200, ANSWER));
     const response = await ask({ question: "  made-up question?  ", top_k: 10 });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(ANSWER);
     const [url, init] = askMock.mock.calls[0];
     expect(url).toBe("http://api.test:8000/ask");
-    expect(JSON.parse(init.body)).toEqual({ question: "made-up question?" });
+    expect(JSON.parse(init.body)).toEqual({ question: "made-up question?", small_talk_turns: 0 });
     expect(sentHeaders()).not.toHaveProperty("X-API-Secret");
+  });
+
+  it.each([
+    [2, 2], [-1, 0], [99, 20], [2.7, 2], ["3", 0], [null, 0],
+  ])("clamps the small-talk count %s to %s before forwarding it", async (sent, forwarded) => {
+    askMock.mockResolvedValueOnce(reply(200, ANSWER));
+    await ask({ question: "hi", small_talk_turns: sent });
+    expect(JSON.parse(askMock.mock.calls[0][1].body)).toEqual({ question: "hi", small_talk_turns: forwarded });
   });
 
   it("adds the secret header when API_SHARED_SECRET is set", async () => {

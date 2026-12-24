@@ -47,10 +47,12 @@ def test_v7_rule_8_ends_a_refusal_with_one_referral_line():
     assert not re.search(r"\b[a-z][a-z0-9]*_\d{4}", SYSTEM_PROMPT_V7, re.I)
 
 
-def test_every_refusal_ends_with_the_referral_line():
-    assert rag.NO_EVIDENCE.endswith(rag.REFERRAL)
+def test_a_refusal_ends_with_the_referral_line_only_with_a_health_cue():
+    assert rag.REFERRAL not in rag.NO_EVIDENCE
     assert "doctor or physiotherapist (a registered dietitian for diets)" in rag.REFERRAL
     off_topic = rag.RAG(FakeStore([]), FakeReranker([])).ask("hi")
     no_hits = rag.RAG(FakeStore([]), FakeReranker([])).ask("My knee hurts when I squat, what should I do?")
-    assert off_topic["refused"] and no_hits["refused"]
-    assert off_topic["answer"].endswith(rag.REFERRAL) and no_hits["answer"].endswith(rag.REFERRAL)
+    plain = rag.RAG(FakeStore([]), FakeReranker([])).ask("How many sets for biceps?")
+    assert off_topic["refused"] and no_hits["refused"] and plain["refused"]
+    assert no_hits["answer"].endswith(rag.REFERRAL)
+    assert rag.REFERRAL not in off_topic["answer"] and rag.REFERRAL not in plain["answer"]

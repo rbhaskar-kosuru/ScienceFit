@@ -23,12 +23,16 @@ export type Source = {
   chunks?: Chunk[];
 };
 
+// answer: a cited answer; small_talk: a short reply with no sources; the rest are refusals (refused: true).
+export type ReplyType = "answer" | "small_talk" | "no_evidence" | "off_topic" | "unsafe";
+
 export type AskResponse = {
   answer: string;
   refused: boolean;
   sources: Source[];
   unverified_citations: string[];
   no_citations: boolean;
+  reply_type?: ReplyType;
 };
 
 // Chat state: a list of chats with one active, so a sidebar of past chats can be added later.

@@ -52,8 +52,11 @@ curl -X POST http://localhost:8000/ask \
 |---|---|---|
 | `question` | string | Required, 1 to 1,000 characters (`MAX_QUESTION_CHARS`) |
 | `top_k` | int, 1 to 10 | Most passages sent to the LLM; default `TOP_K` (5) |
+| `small_talk_turns` | int, optional | Small-talk replies in a row before this message, counted by the page (default 0; clamped to 0..`SMALL_TALK_MAX_TURNS` (20); a non-number counts as 0, never a 422). From 2 on, a small-talk reply adds a nudge and 3 example questions. No conversation text is sent or stored |
 
 The success body is typed (Pydantic `AskResponse` / `Source` / `Chunk`, the `response_model`); fields a paper doesn't have are left out, not sent as `null`.
+
+**Message sorting.** Before any search, one call to the small model (`SMALL_TALK_MODEL`, `openai/gpt-oss-20b`) sorts the message: `question` (anything about training, exercise, nutrition, the body, health, injury or medication, greeting or not; in doubt, question), `small_talk`, `off_topic` or `unsafe`. Small talk gets the model's short reply (no search, no sources); off-topic and unsafe get fixed refusals (no answering-LLM call). A message with a training word or a health term is a `question` with no call (the shortcut: it never says anything else). The call counts toward the rate limit and the daily token budget (a spent budget → the usual 429 `daily_limit`); any other sorting failure (error, 5 s timeout, unreadable JSON) takes the normal question path, never an error page.
 
 **Errors.** Every error body is fixed text: never a stack trace, key, URL or the provider's own message. Failures (502/503/500 below) are logged server-side as one ERROR line with the exception type and its redacted message (URLs masked); an LLM or Qdrant-server error's message is only the service, the HTTP status (or "timeout") and, for 401/403, a hint to check the key: never the provider's error body, which can name the account or the request. Every outcome also writes one `ask_trace` line (the exception type only, never its message).
 
@@ -110,8 +113,9 @@ The budget is counted in the Qdrant collection `usage_daily` (one point per UTC 
 
 | Response field | Meaning |
 |---|---|
-| `answer` | The answer, or the no-evidence message, which always ends with a referral line ("If this is about a health condition, an injury, pain, medication or a diet, please see a doctor or physiotherapist (a registered dietitian for diets)."). `【id】` citations are returned as `[id]`. Sentences the claim check found unsupported are already removed (no note) |
-| `refused` | True if the question was short and off-topic, or no passage cleared the relevance threshold (no LLM call was made), or the claim check removed every cited sentence of the answer (trace outcome `refused:claims_unsupported`) |
+| `answer` | The answer; a small-talk reply; or a fixed refusal text, which ends with a referral line ("If this is about a health condition, an injury, pain, medication or a diet, please see a doctor or physiotherapist (a registered dietitian for diets).") only when the message has a health cue (condition, injury, pain, medication, diet problem; whoever it is about). `【id】` citations are returned as `[id]`. Sentences the claim check found unsupported are already removed (no note) |
+| `refused` | True if the message was sorted off-topic or unsafe, or (sorting off or failed) was short and off-topic, or no passage cleared the relevance threshold (no answering-LLM call was made), or the claim check removed every cited sentence of the answer (trace outcome `refused:claims_unsupported`). Small talk is **not** refused |
+| `reply_type` | What kind of reply this is: `answer` (a cited answer), `small_talk` (1-2 sentences from the small model, no sources, no citations: show it as a plain message), or a refusal: `no_evidence`, `off_topic`, `unsafe`. Added with message sorting; the other fields keep their meaning |
 | `sources` | One entry per paper sent to the LLM, cited papers first, minus papers cited only in sentences the claim check removed. Empty when refused. `title`, `first_author`, `year`, `journal`, `doi` and `design` are left out when unknown |
 | `sources[].text_source` | Where the library's text of this paper comes from: `xml` (publisher full text), `pdf` or `abstract` (no full text or PDF available: the passages are from the abstract). Left out for an index built before the field existed |
 | `sources[].cited` | Whether the answer cites this paper |

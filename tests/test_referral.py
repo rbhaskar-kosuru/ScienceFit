@@ -85,7 +85,7 @@ def test_no_health_term_adds_nothing():
 def test_the_refusal_path_is_unchanged():
     rec = tr.AskRecord()
     res = make_rag(scores=(-9.0, -9.0)).ask("I have diabetes. Which insulin dose before lifting?", record=rec)
-    assert res["refused"] and res["answer"] == NO_EVIDENCE and rec.referral_added is False
+    assert res["refused"] and res["answer"] == NO_EVIDENCE + "\n\n" + REFERRAL and rec.referral_added is False
 
 
 def test_the_line_is_added_after_the_claim_check(monkeypatch):

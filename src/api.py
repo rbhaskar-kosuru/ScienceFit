@@ -22,15 +22,17 @@ from urllib.parse import urlparse
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from . import config, logs
 from . import trace as tr
-from .budget import DAILY_LIMIT_TEXT, DailyLimitReached, make_generate
+from .budget import DAILY_LIMIT_TEXT, BudgetedGenerate, DailyLimitReached, make_budget
 from .llm import LLMError, LLMQuotaError
 from .rag import RAG
 from .ratelimit import RateLimited, RateLimiter, client_ip, valid_ip
 from .redact import redact
+from .small_talk import Sorter, clamp_turns
+from .small_talk import make_client as sort_client
 from .store import StoreError, VectorStore
 
 SECRET_HEADER = "X-API-Secret"
@@ -40,7 +42,7 @@ WARM_UP_TEXT = "warm up"
 URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.I)  # logs name the service, never the request URL
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
 REQUEST_ID_HEADER = "X-Request-ID"
-REFUSAL_REASON = {"no_relevant": "no_evidence", "off_topic": "off_topic"}  # rag.retrieve's stage → trace outcome
+REFUSAL_REASON = {"no_relevant": "no_evidence", "off_topic": "off_topic"}  # rag's refusal stage → trace outcome
 STATUS_OUTCOME = {401: "unauthorized", 422: "invalid_request", 503: "not_ready"}  # replies no handler named
 log = logs.get("api")
 logs.setup()
@@ -115,8 +117,11 @@ def build_rag() -> RAG:
 
 
 def rag_for(store: VectorStore) -> RAG:
-    """The LLM call goes through the daily token budget (off when LLM_DAILY_TOKEN_BUDGET is blank)."""
-    return RAG(store=store, generate=make_generate(store.client))
+    """The answer and the message sorter share one daily token budget (off when LLM_DAILY_TOKEN_BUDGET is blank):
+    each call reserves before and corrects after."""
+    budget = make_budget(store.client)
+    sorter = Sorter(BudgetedGenerate(budget, sort_client, output_reserve=config.SMALL_TALK_MAX_TOKENS))
+    return RAG(store=store, generate=BudgetedGenerate(budget), sorter=sorter)
 
 
 def start_loading(state: Models) -> threading.Thread:
@@ -286,11 +291,19 @@ class AskResponse(BaseModel):
     sources: list[Source]
     unverified_citations: list[str]
     no_citations: bool
+    reply_type: str = "answer"  # answer, small_talk, no_evidence, off_topic or unsafe (docs/api.md)
 
 
 class Query(BaseModel):
     question: str = Field(min_length=1)
     top_k: int = Field(config.TOP_K, ge=1, le=10)
+    # Small-talk replies in a row before this message, counted by the page (no conversation text is sent).
+    small_talk_turns: int = 0
+
+    @field_validator("small_talk_turns", mode="before")
+    @classmethod
+    def clamped(cls, value) -> int:
+        return clamp_turns(value)
 
 
 TOO_LONG = f"Questions are limited to {config.MAX_QUESTION_CHARS:,} characters."
@@ -470,14 +483,20 @@ def ask(request: Request, q: Query = Depends(limited_query), rag: RAG = Depends(
     trace = trace_of(request)
     describe(trace, rag)
     try:
-        res = rag.ask(q.question, top_k=q.top_k, record=trace.record)
+        res = rag.ask(q.question, top_k=q.top_k, record=trace.record, small_talk_turns=q.small_talk_turns)
     except (DailyLimitReached, LLMQuotaError) as e:
         log.warning("daily limit: %s", type(e).__name__)
         trace.fail("daily_limit", type(e).__name__)
         return daily_limit()
     except Exception as e:  # every failure gets a safe body; see failure()
         return failure(e, trace)
-    refusal = REFUSAL_REASON.get(trace.record.refused, trace.record.refused)
-    trace.outcome = f"refused:{refusal}" if res["refused"] else "answered"
+    trace.outcome = outcome_of(res, trace.record.refused)
     trace.answer = res["answer"]
     return res
+
+
+def outcome_of(res: dict, stage: str | None) -> str:
+    """answered, small_talk or refused:<reason> (no_evidence, off_topic, unsafe, claims_unsupported)."""
+    if res["refused"]:
+        return f"refused:{REFUSAL_REASON.get(stage, stage)}"
+    return "small_talk" if res.get("reply_type") == "small_talk" else "answered"

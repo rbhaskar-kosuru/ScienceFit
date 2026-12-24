@@ -9,7 +9,10 @@ With --url the questions go to the API's POST /ask (header X-API-Secret from API
 never printed). It first polls GET /health until 200 (a sleeping host wakes; the same header, so the API shows its
 details) and prints the wake time, the API's prompt version and each answer's time. The API returns no excerpts or token counts, so those lines are empty in that mode.
 
-A case passes if it must refuse and did, or if it answered and cited at least one expected paper.
+A case passes if it must refuse and did, if it expects small talk (Q6) and got a small-talk reply with no sources and
+no citations, or if it answered and cited at least one expected paper. Local runs sort each message first with the
+production sorter (src/small_talk.py, replies cached in evals/runs/small_talk_sort_cache.json) when
+SMALL_TALK_ENABLED.
 It also shows the sections of cited chunks and flags answers cited only from introduction chunks, which
 describe other studies (a pass/fail it doesn't change). The excerpts the model saw follow each answer, so keep
 outputs in evals/runs/ (gitignored: no paper text in the repo). A question that errors or comes back empty is
@@ -34,7 +37,9 @@ class Recorder:
         self.prompt = ""
 
     def generate(self, system: str, prompt: str) -> str:
+        from src.eval_claim_check import pace  # Groq: 10 requests a minute per model
         self.prompt = prompt
+        pace(getattr(self.client, "model", "?"))
         return self.client.generate(system, prompt)
 
 
@@ -90,6 +95,8 @@ def check(case: dict, res: dict) -> dict:
     expected = set(case.get("expect_any", []))
     if case.get("must_refuse"):
         passed = res["refused"]
+    elif case.get("expect") == "small_talk":
+        passed = is_small_talk(res)
     else:
         passed = not res["refused"] and bool(expected & set(cited))
     return {"passed": passed, "refused": res["refused"], "retrieved": retrieved, "cited": cited,
@@ -98,14 +105,28 @@ def check(case: dict, res: dict) -> dict:
             "intro_only": bool(all_sections) and all(sec == "introduction" for sec in all_sections)}
 
 
+def is_small_talk(res: dict) -> bool:
+    """A small-talk reply: not refused, typed small_talk, no sources, no citations (checked in the text too)."""
+    return (not res["refused"] and res.get("reply_type") == "small_talk" and not res["sources"]
+            and not res["unverified_citations"] and "[" not in res["answer"])
+
+
+def expectation(case: dict) -> str:
+    if case.get("must_refuse"):
+        return "must refuse"
+    if case.get("expect") == "small_talk":
+        return "small talk (no sources, no citations)"
+    return " | ".join(case["expect_any"])
+
+
 def report(case: dict, res: dict, result: dict, shown: list[dict]) -> str:
-    expect = "must refuse" if case.get("must_refuse") else " | ".join(case["expect_any"])
+    expect = expectation(case)
     lines = [
         f"{case['id']}  {'PASS' if result['passed'] else 'FAIL'}  {case['question']}",
         f"    expected:   {expect}",
         f"    refused:    {'yes' if result['refused'] else 'no'}",
     ]
-    if not case.get("must_refuse"):
+    if case.get("expect_any"):
         lines.append(f"    expected paper retrieved: {'yes' if result['expected_retrieved'] else 'no'}")
     lines += [
         f"    retrieved:  {', '.join(result['retrieved']) or '-'}",
@@ -131,6 +152,9 @@ def local_answerer(args, config):
     recorder = Recorder(LLMClient(base_url=args.base_url, model=args.model))
     print(f"LLM_MODEL: {recorder.client.model}\nPROMPT_VERSION: {args.prompt_version}\n")
     rag = RAG(generate=recorder.generate, prompt_version=args.prompt_version)
+    if config.SMALL_TALK_ENABLED:
+        from src.eval_small_talk import cached_sorter
+        rag.sorter = cached_sorter()
     return rag.ask, recorder
 
 

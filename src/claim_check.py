@@ -13,6 +13,7 @@ from typing import Callable
 
 from . import config, logs
 from .citations import line_sentences, validate_citations
+from .llm import warn_rate_limited
 
 log = logs.get("claim_check")
 
@@ -122,7 +123,8 @@ class ClaimChecker:
             return parse_verdicts(raw, cited)
         except Exception as e:  # fail open: any failure keeps the answer
             result.error = error_name(e)
-            log.warning("claim check failed, answer kept: %s", result.error)
+            if not warn_rate_limited(log, "claim check", e):
+                log.warning("claim check failed, answer kept: %s", result.error)
             return None
         finally:
             result.latency_ms = round((time.perf_counter() - t0) * 1000, 1)

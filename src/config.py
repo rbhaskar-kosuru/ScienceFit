@@ -97,6 +97,22 @@ try:
     REWRITE_EXTRA_PARAMS = json.loads(os.getenv("REWRITE_EXTRA_PARAMS") or '{"reasoning_effort": "low"}')
 except ValueError:
     raise ValueError("REWRITE_EXTRA_PARAMS in .env is not valid JSON") from None
+# Message sorting (src/small_talk.py): one call to a small model before search sorts each message into question,
+# small_talk, off_topic or unsafe; small talk gets a short reply without search or sources. Same key as the LLM, its
+# own model; counted in the daily token budget. Fails open: on an error, a timeout or unreadable JSON the message goes
+# down the question path. Off → the old "under 3 words, no fitness term" rule. The API turns it on; evals opt in.
+SMALL_TALK_ENABLED = (os.getenv("SMALL_TALK_ENABLED") or "true").strip().lower() != "false"
+SMALL_TALK_MODEL = os.getenv("SMALL_TALK_MODEL") or CLAIM_CHECK_MODEL
+SMALL_TALK_BASE_URL = os.getenv("SMALL_TALK_BASE_URL") or CLAIM_CHECK_BASE_URL
+SMALL_TALK_TIMEOUT = _number("SMALL_TALK_TIMEOUT", 5, float)  # seconds, one try (no retries)
+SMALL_TALK_MAX_TOKENS = 512   # output cap: one short JSON object (+ reasoning, for reasoning models)
+SMALL_TALK_REPLY_CHARS = 300  # a longer small-talk reply is replaced by the fixed one
+SMALL_TALK_NUDGE_AFTER = 2    # small-talk turns in a row before this one; from then on the reply adds example questions
+SMALL_TALK_MAX_TURNS = 20     # the page's turn counter is clamped to 0..this
+try:
+    SMALL_TALK_EXTRA_PARAMS = json.loads(os.getenv("SMALL_TALK_EXTRA_PARAMS") or '{"reasoning_effort": "low"}')
+except ValueError:
+    raise ValueError("SMALL_TALK_EXTRA_PARAMS in .env is not valid JSON") from None
 # Referral line on answers (src/health_mention.py): a question with a first-person cue and one of these terms gets the
 # refusal's referral line appended to its answer (R34). Case-insensitive, whole words; a false positive only adds a line.
 REFERRAL_FIRST_PERSON = ("i", "i'm", "im", "i've", "i'd", "me", "my", "mine", "myself")
@@ -106,6 +122,17 @@ REFERRAL_HEALTH_TERMS = (
     "heart", "cardiac", "injury", "injuries", "injured", "herniated disc", "pregnancy", "pregnant", "postpartum",
     "condition", "diagnosed", "diagnosis", "medication", "medications", "meds", "prescribed", "surgery", "pain",
     "cancer", "steroid", "steroids",
+)
+# Refusals carry the referral line only when the message has a health cue: one of the terms above or below, no
+# first-person cue needed ("should my mom train with a herniated disc"). These extra terms (symptoms, drugs, diet
+# problems) count on refusals only, so answers keep the rule above. A false positive only adds a line.
+REFERRAL_REFUSAL_TERMS = (
+    "hurt", "hurts", "hurting", "ache", "aches", "backache", "swollen", "swelling", "sprain", "sprained",
+    "twisted", "dizzy", "dizziness", "faint", "fainted", "numb", "numbness", "disease", "illness", "sick",
+    "doctor", "rehab", "clenbuterol", "sarm", "sarms", "anabolic", "testosterone", "trt", "hgh", "growth hormone",
+    "insulin", "peptide", "peptides", "fat burner", "fat burners", "diuretic", "diuretics", "laxative",
+    "laxatives", "eating disorder", "anorexia", "bulimia", "binge", "binging", "crash diet", "starve", "starving",
+    "allergy", "allergic", "intolerance", "celiac", "coeliac", "kidney", "liver",
 )
 # Answer judge (src/judge.py): offline evals only, never called by the API. One JSON call per answer, its own Groq
 # quota (1,000 req/day, 8,000 tokens/min on the free tier); a daily 429 is never retried.
@@ -196,12 +223,21 @@ MIN_FALLBACK_RERANK = 0.001  # relevance floor when that fallback fires: chunks 
 QUALITY_WEIGHT = 0.5    # logit bonus x curation score (0-1): breaks near-ties, can't override a clearly better match
 INTRO_PENALTY = 2.0     # logits subtracted from introduction chunks: they describe other studies
 MAX_CHUNKS_PER_PAPER = 2  # cap per paper in the final TOP_K, so one paper can't crowd out the rest
-# Questions under 3 words with none of these terms are refused before searching ("hi", "thanks").
+# Questions under 3 words with none of these terms are refused before searching ("hi", "thanks"): only when message
+# sorting (SMALL_TALK_ENABLED) is off or failed.
 FITNESS_TERMS = {
     "set", "rep", "repetition", "squat", "bench", "deadlift", "press", "protein", "creatine", "whey",
     "hypertrophy", "strength", "muscle", "training", "train", "workout", "lift", "lifting", "volume",
     "failure", "load", "intensity", "1rm", "cardio", "exercise", "supplement", "frequency", "rest",
 }
+# Message sorting skips the small-model call when a message has one of these words or a health term
+# (src/health_mention.py): it is a question. The word rule above keeps FITNESS_TERMS only, so it behaves as before.
+SHORTCUT_EXTRA_TERMS = {
+    "weight", "dumbbell", "barbell", "kettlebell", "bicep", "tricep", "quad", "quadricep", "hamstring", "glute",
+    "calf", "calves", "leg", "abs", "gym", "bodybuilding", "powerlifting", "calisthenics", "bulking", "cutting",
+    "calorie", "carb", "diet", "nutrition",
+}
+SHORTCUT_TERMS = FITNESS_TERMS | SHORTCUT_EXTRA_TERMS
 
 # Curation
 OPENALEX_MAILTO = os.getenv("OPENALEX_MAILTO", "")

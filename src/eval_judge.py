@@ -132,6 +132,8 @@ class CachedClient:
         k = self.key(system, prompt)
         cached = k in self.cache
         if not cached:
+            from .eval_claim_check import pace
+            pace(self.model)
             t0 = time.perf_counter()
             raw = self.client.generate(system, prompt)
             entry = {"raw": raw, "latency_ms": round((time.perf_counter() - t0) * 1000, 1),

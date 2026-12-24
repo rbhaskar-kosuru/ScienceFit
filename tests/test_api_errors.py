@@ -34,7 +34,7 @@ class StubRAG:
     def __init__(self, reply=None, error=None):
         self.reply, self.error = reply, error
 
-    def ask(self, question, top_k, record=None):
+    def ask(self, question, top_k, record=None, small_talk_turns=0):
         if self.error:
             raise self.error
         return self.reply

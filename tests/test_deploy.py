@@ -326,7 +326,7 @@ class RaisingRAG:
     def __init__(self, error):
         self.error = error
 
-    def ask(self, question, top_k, record=None):
+    def ask(self, question, top_k, record=None, small_talk_turns=0):
         raise self.error
 
 

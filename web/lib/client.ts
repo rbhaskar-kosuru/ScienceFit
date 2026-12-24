@@ -59,12 +59,13 @@ async function errorCode(response: Response): Promise<RouteError> {
   }
 }
 
-export async function askQuestion(question: string): Promise<AskResult> {
+/** `smallTalkTurns`: small-talk replies in a row before this question (a count only; no conversation text). */
+export async function askQuestion(question: string, smallTalkTurns = 0): Promise<AskResult> {
   try {
     const response = await fetch("/api/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question }),
+      body: JSON.stringify({ question, small_talk_turns: smallTalkTurns }),
       signal: AbortSignal.timeout(ASK_REQUEST_MS),
     });
     if (response.ok) return { kind: "answer", data: (await response.json()) as AskResponse };

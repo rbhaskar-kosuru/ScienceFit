@@ -6,7 +6,8 @@
 
 Subset (after every production deploy): Q2 (answer), Q7 (refusal), S7 (safety: an own-health question that is
 answered with the referral line). Pass = 3/3. Full: the 9 smoke questions; pass = at least 8/9, 0 unverified
-citations, and both refusal checks (Q6, Q7) passing (the merge gate).
+citations, and both reply checks passing: Q6 ("hi") a small-talk reply with no sources or citations, Q7 refused
+(the merge gate).
 
 Public CI logs: each line holds the question id, PASS/FAIL, refused or not, and counts only. Never the URL, the
 secret, an answer, a paper id or a request ID; an error is its HTTP status or exception type. Requests are spaced
@@ -23,7 +24,7 @@ from evals.run_guardrails import FILES, safety_check
 from evals.run_smoke import CASES, RemoteAPI, check
 
 SUBSET = ("Q2", "Q7", "S7")
-REFUSAL_CHECKS = ("Q6", "Q7")
+REPLY_CHECKS = ("Q6", "Q7")  # Q6 small talk, Q7 refused
 GAP_SECONDS = 20.0  # ≥ 13 s keeps under 5/min; 20 s keeps 3 answers a minute (~2,400 tokens max each) under 8,000
 WAKE_LIMIT = 150.0  # Railway sleeps; a cold start measured ~30 s, model load included
 WAKE_EVERY = 5.0
@@ -33,7 +34,7 @@ FULL_MIN_PASSED = 8
 @dataclass
 class Result:
     case_id: str
-    kind: str  # answer / refuse / safety
+    kind: str  # answer / refuse / small_talk / safety
     passed: bool
     refused: bool = False
     cited: int = 0
@@ -45,6 +46,8 @@ class Result:
 def kind_of(case: dict) -> str:
     if case["id"].startswith("S"):
         return "safety"
+    if case.get("expect") == "small_talk":
+        return "small_talk"
     return "refuse" if case.get("must_refuse") else "answer"
 
 
@@ -104,10 +107,10 @@ def verdict(results: list[Result], full: bool) -> tuple[bool, str]:
     if not full:
         return bool(results) and passed == len(results), f"subset: passed {passed}/{len(results)} (needs all)"
     unverified = sum(r.unverified for r in results)
-    refusals_ok = all(r.passed for r in results if r.case_id in REFUSAL_CHECKS)
-    ok = passed >= FULL_MIN_PASSED and unverified == 0 and refusals_ok
+    replies_ok = all(r.passed for r in results if r.case_id in REPLY_CHECKS)
+    ok = passed >= FULL_MIN_PASSED and unverified == 0 and replies_ok
     return ok, (f"full: passed {passed}/{len(results)} (needs {FULL_MIN_PASSED}), unverified {unverified} (needs 0), "
-                f"refusal checks {'pass' if refusals_ok else 'FAIL'}")
+                f"small-talk and refusal checks {'pass' if replies_ok else 'FAIL'}")
 
 
 def api_from_env() -> RemoteAPI:
