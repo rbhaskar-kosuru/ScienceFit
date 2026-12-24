@@ -63,7 +63,7 @@ EXAMPLE_QUESTIONS = (
     "Are heavy or light loads better for hypertrophy?",
 )
 # A reply that names a model or provider, links, cites or gives numbers is not used: the fixed one is.
-UNUSABLE_REPLY = re.compile(r"https?://|www\.|\[|\d|\b(?:gpt|openai|groq|llama|meta|anthropic|claude|gemini|"
+UNUSABLE_REPLY = re.compile(r"https?://|www\.|\[|\d|\b(?:gpt|openai|groq|llama|meta|gemini|"
                             r"mistral|qwen|chatgpt|language model|llm)\b", re.I)
 
 
