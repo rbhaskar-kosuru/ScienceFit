@@ -154,6 +154,10 @@ Measured 2026-12-10 (34 answers, 83 cited sentences; Groq has no Llama chat mode
 | **`openai/gpt-oss-20b`** (`reasoning_effort: low`, default) | 1 (the recalculated Behm set numbers) | 0 | 0.64 s / 1.86 s | 1,471 |
 | `qwen/qwen3.8-27b` | 2 (both Schoenfeld-question sentences) | 2 (passages misread) | 0.77 s / 1.65 s | 1,274 |
 
+What these numbers are: the 7 problem sentences are in 4 answers (R4, R6, R37, smoke Q1), all written with prompt **v8**. An LLM marked them; they were never confirmed by hand. gpt-oss-20b removed 1 of the 7 (in Q1) and 0 of the 5 in R4, R6 and R37. It also removed 7 sentences from the 17 answers labelled fine: "0 clear false removals" was a reading of those 7, not a count. The check has not been measured on prompt v9 answers yet. Raw files: `evals/runs/claimcheck_annotations.json`, `claimcheck_v8_baseline_2026-12-10.jsonl`, `claimcheck_compare_2026-12-10.jsonl`.
+
+The qwen row is the first run (Dec 10), with other request settings; the current one is the Dec 11 row in [models.md](models.md) (4 of 7, 19 false alarms). gpt-oss-20b stays the checker.
+
 Both miss population mismatches (youth studies applied to beginners) and most unlabelled secondhand findings; both also remove real unsupported details in answers that were labelled fine (e.g. a strength result stated as similar when the paper says lower). Added latency per answer: ~0.7 s median (the main LLM: ~7.9 s).
 
 ### Referral line on own-health answers

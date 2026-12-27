@@ -54,6 +54,9 @@ and shows them in a blind sheet: no old label, no v2 answer, no judge verdict, n
 (seed 2026). These questions were used to build v9 and the claim check, so the comparison is a diagnostic on seen
 questions, not a fresh score.
 
+The counts: 37 questions = 27 answers to label + 10 refusals. The 10 refusals are counted (still refused or not),
+not labelled.
+
 ```
 python -m src.eval_relabel answer --plan   # count cache misses, no LLM call
 python -m src.eval_relabel answer          # 27 answers through eval_claim_check's runner; the 10 v2 refusals by
