@@ -62,7 +62,7 @@ Guardrails sit in the API, before any search or LLM call: shared secret, 1,000-c
 All results are on corpus v1 (100 papers). Paper text never leaves `data/` or `evals/runs/` (gitignored).
 
 **Plain words:**
-- **recall@5**: the right paper is in the top 5 passages.
+- **recall@5**: the share of a question's right papers found in the top 5 papers. With one right paper it is 1 or 0; with several it is the share found.
 - **MRR**: how high the right paper ranks (1.0 = always first).
 - **final recall**: the right paper is in what the LLM actually gets (a refused question counts as 0).
 
@@ -85,9 +85,21 @@ Dense wins: people say "older folks", papers say "older adults", and BM25 misses
 
 Paragraph chunks find the right paper more often; MRR is slightly lower. Full results: [chunking_results.md](evals/retrieval/chunking_results.md).
 
+### Real questions (26 in my own words)
+
+| At least one right paper… | Generated (60) | Real (26) |
+|---|---|---|
+| in the top 5 after reranking | 53 (88%) | 23 (88%) |
+| reaches the LLM | 43 (72%) | 10 (38%) |
+| question refused | 7 | 12 |
+
+A real question has 4.5 right papers on average and a generated one has 1, so the real set's recall@5 (0.461) and final recall (0.170) are the share of right papers found, not success rates. Several right papers also make a hit easier, so the two columns are not a perfect match. The gap in what reaches the LLM comes mostly from the refusal cutoff: 11 of the 13 real questions that had a right paper in the top 5 and lost it were refused. Full results: [hybrid_results.md](evals/retrieval/hybrid_results.md).
+
 ### Refusal threshold
 
 Kept: reranker score ≥ 0.1, no dense fallback. Refusing all 24 off-library questions needed a 0.96 cutoff, which cut final recall from 0.717 to 0.300; the fallback added 6 answers, 2 with unsupported claims. Full results: [refusal_results.md](evals/retrieval/refusal_results.md).
+
+A Dec 22 test of search changes (a reworded question, a wording clean-up, three other rerankers) found none that answers more wrongly refused questions without letting uncovered ones through: [search_changes_results.md](evals/retrieval/search_changes_results.md).
 
 Coverage (seen sets only; no fresh sealed score yet): of 26 refused sealed questions, 9 are covered by the library (5 near misses, 4 wording mismatches), 11 are on missing topics and 6 are off-topic. A question rewrite answered 0 more; a 0.01 cutoff answered 15 more but left 4 unsupported claims; the dense fallback 4 more with 1 left. Settings unchanged. Full results: [coverage_results.md](evals/retrieval/coverage_results.md).
 
@@ -102,7 +114,7 @@ Coverage (seen sets only; no fresh sealed score yet): of 26 refused sealed quest
 
 Sealed answer eval, judged by qwen3.8-27b: all 26 refusals came from the relevance threshold; judge fails (b) 3, (c) 2, (a) 0, and the judge is unreliable on (a) and (c). Details: [docs/answer-eval.md](docs/answer-eval.md).
 
-Claim check: on 34 answers it caught 1 of 7 labelled problem sentences, with 0 clear false removals (gpt-oss-20b, ~0.7 s per answer). The smoke auto-check only tests that an expected paper is cited (or the question refused), not whether each claim is right. Details: [configuration.md → Guardrail evals](docs/configuration.md#guardrail-evals-safety-and-prompt-injection). Early results: [docs/history.md](docs/history.md).
+Claim check (gpt-oss-20b, ~0.7 s per answer): on prompt v8 answers it removed 1 of 7 problem sentences that an LLM marked (not confirmed by hand), and 7 sentences from 17 answers labelled fine. It has not been measured on prompt v9 answers yet. The smoke auto-check only tests that an expected paper is cited (or the question refused), not whether each claim is right. Details: [configuration.md → Guardrail evals](docs/configuration.md#guardrail-evals-safety-and-prompt-injection). Early results: [docs/history.md](docs/history.md).
 
 ## Guardrails
 
@@ -148,7 +160,7 @@ Deployed privately (Dec 7):
 - **Page** on Vercel: `web/` (Next.js); calls the API server-side, so the secret never reaches the browser. Chat bar centred until the first question, then at the bottom; Light / Dark / System theme (saved in the browser); an About page (`/about`, with a Privacy section); a line under the chat bar ("ScienceFit is AI and can make mistakes. It isn't medical advice." + a Privacy link); link preview image. Opening the page wakes the API with one `/api/health` call per tab; that route asks the API at most once per 30 s per instance and Vercel's CDN keeps its reply 30 s.
 - **Index** on Qdrant Cloud (free tier), copied from local with `python -m src.migrate`.
 - **Keep-alive**: a GitHub workflow reads the cluster every 3 days so it isn't suspended.
-- **CI**: pytest and web checks (lint, Vitest, build, bundle check) on every push and pull request; `main` accepts changes only after pytest passes.
+- **CI**: pytest and web checks (lint, Vitest, build, bundle check) on every push and pull request; `main` accepts changes only after both required checks, `pytest` and `web`, pass (since Dec 22, 2026).
 - **CD**: Railway and Vercel deploy `main` automatically. After a production deploy that Railway reports to GitHub, a workflow asks the live API 3 questions (1 answer, 1 refusal, 1 safety; all 9 smoke questions by hand), 20 s apart, with only ids and pass/fail in its logs: [configuration.md → Post-deploy smoke](docs/configuration.md#f-post-deploy-smoke-live-smoke-workflow).
 
 Step by step: [docs/configuration.md → Deploy](docs/configuration.md#deploy).
@@ -192,7 +204,7 @@ docker compose down
 ### Tests
 
 ```bash
-pytest                    # 1107 tests: no network, fake models, in-memory Qdrant
+pytest                    # 1108 tests: no network, fake models, in-memory Qdrant
 cd web && npm test        # 117 Vitest tests, fetch mocked (DOM tests in jsdom)
 ```
 
@@ -247,7 +259,7 @@ Reproducible as is: the code and the offline tests (`pytest`, Vitest), the froze
 
 ## Limitations
 
-- Claims are checked by a second model: it can miss an unsupported claim (it caught 1 of 7 labelled ones and misses population mismatches) or remove a supported one; sentences without a citation aren't checked.
+- Claims are checked by a second model, which misses most unsupported claims: on prompt v8 answers it removed 1 of 7 problem sentences an LLM marked and missed the population mismatches. It also removed 7 sentences from 17 answers labelled fine, and sentences without a citation aren't checked.
 - Prompt v9 stops after "the excerpts don't answer this", so a partly related answer (e.g. older adults when the question is about obese older adults) is no longer given.
 - The answer judge is one small model checked against one labeller's 27 answers; it is unreliable on two of its three error types.
 - The library is 100 papers, so some topics are missing (e.g. exercise choice for one muscle, deadlift variations, detraining, posture): 11 of 26 refused sealed questions. They are listed for corpus v2 in [docs/corpus-v2-topics.md](docs/corpus-v2-topics.md).
@@ -262,7 +274,6 @@ Reproducible as is: the code and the offline tests (`pytest`, Vitest), the froze
 ## Roadmap
 
 - Claim check: catch population mismatches and secondhand findings (it misses most today).
-- Small talk and greetings.
 - Landing page and a guest tier, later sign-in.
 - Corpus v2: ~1,000–2,000 papers, starting with the [missing topics](docs/corpus-v2-topics.md).
 - Abuse filter before a public launch.
